@@ -33,7 +33,7 @@ const {
 } = require('discord.js');
 const { renderPoster } = require('./posterGenerator');
 const { CLUBS } = require('./clubs');
-const EMOJI_IDS = require('./emojis.json');
+const { clubs: CLUB_EMOJI_IDS, ...UI_EMOJI_IDS } = require('./emojis.json');
 
 const TOKEN = process.env.DISCORD_TOKEN;
 if (!TOKEN) {
@@ -51,9 +51,9 @@ const MURAL_CORAL = 0xf86050;
 const MURAL_PEACH = 0xf8d0c8;
 const INVITE_PERMISSIONS = '52224';
 
-// Emojis personalizados criados diretamente no app Mural (Iconify + barra de progresso)
+// Emojis personalizados criados diretamente no app Mural (Iconify + barra de progresso + 32 clubes)
 const E = Object.freeze(
-  Object.fromEntries(Object.entries(EMOJI_IDS).map(([name, id]) => [name, `<:${name}:${id}>`]))
+  Object.fromEntries(Object.entries(UI_EMOJI_IDS).map(([name, id]) => [name, `<:${name}:${id}>`]))
 );
 
 const LEAGUES = ['Premier League', 'La Liga', 'Serie A TIM', 'Ligue 1'];
@@ -130,8 +130,14 @@ function getClub(code) {
   return CLUBS.find((c) => c.code === code) || null;
 }
 
+function getClubEmojiObject(club) {
+  const appId = club ? CLUB_EMOJI_IDS[club.code] : null;
+  return appId ? { id: appId, name: `club_${club.code.toLowerCase()}` } : undefined;
+}
+
 function clubEmoji(club) {
-  return club ? `<:${club.code}:${club.emojiId}>` : E.m_shield;
+  const obj = getClubEmojiObject(club);
+  return obj ? `<:${obj.name}:${obj.id}>` : E.m_shield;
 }
 
 function clubLogoPath(club) {
@@ -266,7 +272,7 @@ function buildStep1View(session) {
         label: lg,
         value: lg,
         description: `Mostrar clubes da ${lg}`,
-        emoji: { id: EMOJI_IDS.m_trophy, name: 'm_trophy' },
+        emoji: { id: UI_EMOJI_IDS.m_trophy, name: 'm_trophy' },
       }))
     );
 
@@ -279,7 +285,7 @@ function buildStep1View(session) {
         label: c.shortName,
         value: c.code,
         description: `${c.code} · ${c.league}`,
-        emoji: { id: c.emojiId, name: c.code },
+        emoji: getClubEmojiObject(c),
         default: session.teamACode === c.code,
       }))
     );
@@ -293,7 +299,7 @@ function buildStep1View(session) {
         label: c.shortName,
         value: c.code,
         description: `${c.code} · ${c.league}`,
-        emoji: { id: c.emojiId, name: c.code },
+        emoji: getClubEmojiObject(c),
         default: session.teamBCode === c.code,
       }))
     );
@@ -302,12 +308,12 @@ function buildStep1View(session) {
     new ButtonBuilder()
       .setCustomId(`mural:swap:${session.id}`)
       .setLabel('Alternar ligas')
-      .setEmoji({ id: EMOJI_IDS.m_trophy, name: 'm_trophy' })
+      .setEmoji({ id: UI_EMOJI_IDS.m_trophy, name: 'm_trophy' })
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`mural:to2:${session.id}`)
       .setLabel('Próximo')
-      .setEmoji({ id: EMOJI_IDS.m_next, name: 'm_next' })
+      .setEmoji({ id: UI_EMOJI_IDS.m_next, name: 'm_next' })
       .setStyle(ButtonStyle.Primary)
       .setDisabled(!ready)
   );
@@ -349,7 +355,7 @@ function buildStep2View(session) {
           new ButtonBuilder()
             .setCustomId(`mural:modal:${session.id}`)
             .setLabel('Editar dados')
-            .setEmoji({ id: EMOJI_IDS.m_edit, name: 'm_edit' })
+            .setEmoji({ id: UI_EMOJI_IDS.m_edit, name: 'm_edit' })
             .setStyle(ButtonStyle.Secondary)
         )
     )
@@ -366,12 +372,12 @@ function buildStep2View(session) {
         new ButtonBuilder()
           .setCustomId(`mural:to1:${session.id}`)
           .setLabel('Voltar')
-          .setEmoji({ id: EMOJI_IDS.m_back, name: 'm_back' })
+          .setEmoji({ id: UI_EMOJI_IDS.m_back, name: 'm_back' })
           .setStyle(ButtonStyle.Secondary),
         new ButtonBuilder()
           .setCustomId(`mural:generate:${session.id}`)
           .setLabel('Gerar arte')
-          .setEmoji({ id: EMOJI_IDS.m_sparkles, name: 'm_sparkles' })
+          .setEmoji({ id: UI_EMOJI_IDS.m_sparkles, name: 'm_sparkles' })
           .setStyle(ButtonStyle.Success)
       )
     );
@@ -412,22 +418,22 @@ function buildStep3View(session, attachmentName, isPublic = false) {
           new ButtonBuilder()
             .setCustomId(`mural:publish:${session.id}`)
             .setLabel('Publicar')
-            .setEmoji({ id: EMOJI_IDS.m_send, name: 'm_send' })
+            .setEmoji({ id: UI_EMOJI_IDS.m_send, name: 'm_send' })
             .setStyle(ButtonStyle.Success),
           new ButtonBuilder()
             .setCustomId(`mural:svg:${session.id}`)
             .setLabel('Baixar SVG')
-            .setEmoji({ id: EMOJI_IDS.m_download, name: 'm_download' })
+            .setEmoji({ id: UI_EMOJI_IDS.m_download, name: 'm_download' })
             .setStyle(ButtonStyle.Secondary),
           new ButtonBuilder()
             .setCustomId(`mural:to2:${session.id}`)
             .setLabel('Editar placar')
-            .setEmoji({ id: EMOJI_IDS.m_edit, name: 'm_edit' })
+            .setEmoji({ id: UI_EMOJI_IDS.m_edit, name: 'm_edit' })
             .setStyle(ButtonStyle.Secondary),
           new ButtonBuilder()
             .setCustomId(`mural:to1:${session.id}`)
             .setLabel('Trocar times')
-            .setEmoji({ id: EMOJI_IDS.m_shield, name: 'm_shield' })
+            .setEmoji({ id: UI_EMOJI_IDS.m_shield, name: 'm_shield' })
             .setStyle(ButtonStyle.Secondary)
         )
       );
@@ -450,7 +456,7 @@ function buildClubsDirectoryView() {
   for (let i = 0; i < LEAGUES.length; i += 1) {
     const league = LEAGUES[i];
     const items = CLUBS.filter((c) => c.league === league)
-      .map((c) => `<:${c.code}:${c.emojiId}> **${c.shortName}**`)
+      .map((c) => `${clubEmoji(c)} **${c.shortName}**`)
       .join('  ·  ');
 
     container.addTextDisplayComponents(
@@ -604,7 +610,7 @@ async function syncGuildOnlyCommands(readyClient) {
 client.once(Events.ClientReady, async (readyClient) => {
   const inviteUrl = `https://discord.com/oauth2/authorize?client_id=${readyClient.user.id}&permissions=${INVITE_PERMISSIONS}&scope=bot%20applications.commands`;
   console.log(`Mural online: ${readyClient.user.tag} (ID: ${readyClient.user.id}) | RAM RSS: ${formatRssMb()}`);
-  console.log(`Clubes: ${CLUBS.length} | Emojis: ${Object.keys(EMOJI_IDS).length} | Servidores: ${readyClient.guilds.cache.size}`);
+  console.log(`Clubes: ${CLUBS.length} | Emojis: ${Object.keys(UI_EMOJI_IDS).length + Object.keys(CLUB_EMOJI_IDS).length} | Servidores: ${readyClient.guilds.cache.size}`);
   console.log(`Invite URL: ${inviteUrl}`);
 
   try {
@@ -848,14 +854,15 @@ client.on(Events.InteractionCreate, async (interaction) => {
       });
     }
   } catch (err) {
-    console.error('Erro na interação:', err.message);
+    console.error('Erro na interação:', err.code || '', err.status || '', err.message);
+    if (err.rawError) console.error('rawError:', JSON.stringify(err.rawError));
     const msg = {
       components: [
         new ContainerBuilder()
           .setAccentColor(MURAL_CORAL)
           .addTextDisplayComponents(
             new TextDisplayBuilder().setContent(
-              `${E.m_image}  Não foi possível concluir agora. Verifique se a imagem é válida (máx. 8MB) e tente novamente.`
+              `${E.m_image}  Ocorreu um erro ao processar. Verifique as permissões/imagem e tente novamente.`
             )
           ),
       ],
