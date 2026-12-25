@@ -24,12 +24,10 @@ if (!TOKEN) {
   process.exit(1);
 }
 
-const DEFAULT_UTSD_SEASON = process.env.DEFAULT_UTSD_SEASON || 'TEMPORADA 8';
-const DEFAULT_PRF_SEASON = process.env.DEFAULT_PRF_SEASON || 'TEMPORADA 1';
+const DEFAULT_SEASON = process.env.DEFAULT_SEASON || 'TEMPORADA 8';
 const DEFAULT_MATCHWEEK = process.env.DEFAULT_MATCHWEEK || 'RODADA 1';
 const CLUBS_DIR = path.join(__dirname, 'assets', 'clubs');
 const UTSD_LOGO_PATH = path.join(__dirname, 'assets', 'utsd-logo.png');
-const PRF_LOGO_PATH = path.join(__dirname, 'assets', 'prf-logo.png');
 
 // Permissões mínimas: View Channels (1024) + Send Messages (2048) + Embed Links (16384) + Attach Files (32768)
 const INVITE_PERMISSIONS = '52224';
@@ -237,9 +235,6 @@ function addPosterOptions(builder, defaultSeason) {
       opt.setName('rodada').setDescription(`Ex: ${DEFAULT_MATCHWEEK}`).setRequired(false)
     )
     .addStringOption((opt) =>
-      opt.setName('status').setDescription('Texto do selo (padrão: FIM DE JOGO)').setRequired(false)
-    )
-    .addStringOption((opt) =>
       opt
         .setName('formato')
         .setDescription('Escolha receber PNG, SVG ou ambos')
@@ -263,21 +258,14 @@ function buildCommands() {
     new SlashCommandBuilder()
       .setName('resultado')
       .setDescription('Gera o pôster/SVG de Fim de Jogo da UTSD — Bege & Azul (1600x1200)'),
-    DEFAULT_UTSD_SEASON
-  );
-
-  const prf = addPosterOptions(
-    new SlashCommandBuilder()
-      .setName('prf')
-      .setDescription('Gera o pôster/SVG de Fim de Jogo da PRF — Preto & Limão (1600x1200)'),
-    DEFAULT_PRF_SEASON
+    DEFAULT_SEASON
   );
 
   const times = new SlashCommandBuilder()
     .setName('times')
     .setDescription('Mostra todos os 32 times cadastrados com os escudos oficiais');
 
-  return [resultado.toJSON(), prf.toJSON(), times.toJSON()];
+  return [resultado.toJSON(), times.toJSON()];
 }
 
 function formatRssMb() {
@@ -325,7 +313,7 @@ client.once(Events.ClientReady, async (readyClient) => {
 
   try {
     await rest.put(Routes.applicationCommands(readyClient.user.id), { body: commands });
-    console.log('Comandos globais /resultado, /prf e /times registrados.');
+    console.log('Comandos globais /resultado e /times registrados.');
 
     for (const guild of readyClient.guilds.cache.values()) {
       await rest.put(Routes.applicationGuildCommands(readyClient.user.id, guild.id), { body: commands });
@@ -348,7 +336,7 @@ client.on(Events.GuildCreate, async (guild) => {
 
 client.on(Events.InteractionCreate, async (interaction) => {
   if (interaction.isAutocomplete()) {
-    if (interaction.commandName !== 'resultado' && interaction.commandName !== 'prf') return;
+    if (interaction.commandName !== 'resultado') return;
     const focused = interaction.options.getFocused(true);
     if (focused.name !== 'time_a' && focused.name !== 'time_b') return;
 
@@ -377,9 +365,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
   if (interaction.commandName === 'times') {
     const leagues = ['Premier League', 'La Liga', 'Serie A TIM', 'Ligue 1'];
     const embed = new EmbedBuilder()
-      .setTitle('Times cadastrados (32 clubes)')
+      .setTitle('UTSD — Times cadastrados (32 clubes)')
       .setColor(0x0843e8)
-      .setDescription('Use `/resultado` (UTSD) ou `/prf` (PRF) e selecione pelo menu de `time_a` e `time_b`.');
+      .setDescription('Use `/resultado` e selecione pelo menu de `time_a` e `time_b`.');
 
     for (const league of leagues) {
       const list = CLUBS.filter((c) => c.league === league)
@@ -392,7 +380,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
     return;
   }
 
-  if (interaction.commandName !== 'resultado' && interaction.commandName !== 'prf') return;
+  if (interaction.commandName !== 'resultado') return;
 
   const foto = interaction.options.getAttachment('foto', true);
   if (foto.contentType && !foto.contentType.startsWith('image/')) {
@@ -406,28 +394,23 @@ client.on(Events.InteractionCreate, async (interaction) => {
   await interaction.deferReply();
 
   try {
-    const isPrf = interaction.commandName === 'prf';
     const teamAInput = interaction.options.getString('time_a', true);
     const teamBInput = interaction.options.getString('time_b', true);
     const scoreA = interaction.options.getInteger('placar_a', true);
     const scoreB = interaction.options.getInteger('placar_b', true);
     const rawGoalsA = interaction.options.getString('gols_a') || '';
     const rawGoalsB = interaction.options.getString('gols_b') || '';
-    const season =
-      interaction.options.getString('temporada') ||
-      (isPrf ? DEFAULT_PRF_SEASON : DEFAULT_UTSD_SEASON);
+    const season = interaction.options.getString('temporada') || DEFAULT_SEASON;
     const matchweek = interaction.options.getString('rodada') || DEFAULT_MATCHWEEK;
-    const statusLabel = interaction.options.getString('status') || 'FIM DE JOGO';
     const formato = interaction.options.getString('formato') || 'png';
     const logoAAtt = interaction.options.getAttachment('logo_a');
     const logoBAtt = interaction.options.getAttachment('logo_b');
 
-    const teamA = resolveClubLogo(teamAInput, logoAAtt, isPrf ? '#C8FF00' : '#0843E8');
-    const teamB = resolveClubLogo(teamBInput, logoBAtt, isPrf ? '#FFFFFF' : '#FBE090');
+    const teamA = resolveClubLogo(teamAInput, logoAAtt, '#0843E8');
+    const teamB = resolveClubLogo(teamBInput, logoBAtt, '#FBE090');
 
     const { pngBuffer, svgMarkup } = await renderPoster(
       {
-        theme: isPrf ? 'prf' : 'utsd',
         teamA,
         teamB,
         scoreA,
@@ -436,23 +419,21 @@ client.on(Events.InteractionCreate, async (interaction) => {
         scorersB: parseScorers(rawGoalsB),
         season,
         matchweek,
-        statusLabel,
         bgImageUrl: foto.url,
-        leagueLogoPath: isPrf ? PRF_LOGO_PATH : UTSD_LOGO_PATH,
+        leagueLogoPath: UTSD_LOGO_PATH,
       },
       formato
     );
 
-    const prefix = isPrf ? 'prf' : 'utsd';
     const slugA = slugifyTeam(teamA.name) || 'time-a';
     const slugB = slugifyTeam(teamB.name) || 'time-b';
     const files = [];
 
     if (pngBuffer) {
-      files.push(new AttachmentBuilder(pngBuffer, { name: `${prefix}-${slugA}-x-${slugB}.png` }));
+      files.push(new AttachmentBuilder(pngBuffer, { name: `utsd-${slugA}-x-${slugB}.png` }));
     }
     if (svgMarkup) {
-      files.push(new AttachmentBuilder(Buffer.from(svgMarkup, 'utf8'), { name: `${prefix}-${slugA}-x-${slugB}.svg` }));
+      files.push(new AttachmentBuilder(Buffer.from(svgMarkup, 'utf8'), { name: `utsd-${slugA}-x-${slugB}.svg` }));
     }
 
     await interaction.editReply({ files });

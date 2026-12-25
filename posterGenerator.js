@@ -29,42 +29,25 @@ const MIME_BY_EXT = Object.freeze({
   '.gif': 'image/gif',
 });
 
-// Preset styling for both editorial league templates.
-const THEME_CONFIG = Object.freeze({
-  utsd: Object.freeze({
-    templateFile: path.join(TEMPLATES_DIR, 'utsd.svg'),
-    logoPlaceholder: '{{UTSD_LOGO_URI}}',
-    defaultSeason: 'TEMPORADA 8',
-    minuteColor: '#FBE090',
-    minuteWeight: 600,
-    teamNameAnchorA: { x: 558, y: 827 },
-    teamNameAnchorB: { x: 1042, y: 827 },
-    teamNameCenterY: 806,
-    teamNameAvailWidth: 248,
-    scoreExtraOffsetStep: 58,
-    scorerFirstY: [1022, 1004, 1000, 996, 988, 982],
-    scorerStep: [0, 50, 50, 44, 36, 31],
-    scorerSafeTop: 978,
-    scorerSafeBottom: 1144,
-    minuteBaseWidth: 38,
-  }),
-  prf: Object.freeze({
-    templateFile: path.join(TEMPLATES_DIR, 'prf.svg'),
-    logoPlaceholder: '{{PRF_LOGO_URI}}',
-    defaultSeason: 'TEMPORADA 1',
-    minuteColor: '#C8FF00',
-    minuteWeight: 700,
-    teamNameAnchorA: { x: 549, y: 855 },
-    teamNameAnchorB: { x: 1051, y: 855 },
-    teamNameCenterY: 835,
-    teamNameAvailWidth: 232,
-    scoreExtraOffsetStep: 52,
-    scorerFirstY: [1030, 1012, 1009, 1002, 994, 988],
-    scorerStep: [0, 48, 48, 42, 36, 30],
-    scorerSafeTop: 984,
-    scorerSafeBottom: 1146,
-    minuteBaseWidth: 36,
-  }),
+const UTSD_TEMPLATE_FILE = path.join(TEMPLATES_DIR, 'utsd.svg');
+
+// UTSD editorial styling (Beige/Gold #FBE090 & Royal Blue #0843E8).
+const UTSD_CONFIG = Object.freeze({
+  templateFile: UTSD_TEMPLATE_FILE,
+  logoPlaceholder: '{{UTSD_LOGO_URI}}',
+  defaultSeason: 'TEMPORADA 8',
+  minuteColor: '#FBE090',
+  minuteWeight: 600,
+  teamNameAnchorA: { x: 558, y: 827 },
+  teamNameAnchorB: { x: 1042, y: 827 },
+  teamNameCenterY: 806,
+  teamNameAvailWidth: 248,
+  scoreExtraOffsetStep: 58,
+  scorerFirstY: [1022, 1004, 1000, 996, 988, 982],
+  scorerStep: [0, 50, 50, 44, 36, 31],
+  scorerSafeTop: 978,
+  scorerSafeBottom: 1144,
+  minuteBaseWidth: 38,
 });
 
 // Strict single-concurrency render queue prevents parallel native Resvg spikes (OOM protection).
@@ -216,8 +199,8 @@ function getMinuteColumnWidth(scorers, fontSize, baseWidthAt25) {
   return baseWidth + (maxChars - 3) * (fontSize * 0.62);
 }
 
-function buildScorersSvgRows(scorersA = [], scorersB = [], theme = 'utsd') {
-  const cfg = THEME_CONFIG[theme] || THEME_CONFIG.utsd;
+function buildScorersSvgRows(scorersA = [], scorersB = []) {
+  const cfg = UTSD_CONFIG;
   const maxRows = Math.max(scorersA.length, scorersB.length);
   const layout = getScorerLayout(maxRows, cfg);
   if (!layout) return '';
@@ -328,18 +311,17 @@ function computeTeamNameMetrics(teamName, score, cfg) {
   };
 }
 
-// Only cache the tiny ~11KB SVG template strings (never cache base64 images).
-const templateCache = new Map();
-function getTemplate(templateFile) {
-  if (!templateCache.has(templateFile)) {
-    templateCache.set(templateFile, fs.readFileSync(templateFile, 'utf8'));
+// Only cache the tiny ~11KB UTSD SVG template string (never cache base64 images).
+let cachedTemplate = null;
+function getTemplate() {
+  if (!cachedTemplate) {
+    cachedTemplate = fs.readFileSync(UTSD_TEMPLATE_FILE, 'utf8');
   }
-  return templateCache.get(templateFile);
+  return cachedTemplate;
 }
 
 async function buildFullTimeSvg(options) {
-  const theme = options.theme === 'prf' ? 'prf' : 'utsd';
-  const cfg = THEME_CONFIG[theme];
+  const cfg = UTSD_CONFIG;
 
   const {
     teamA,
@@ -350,7 +332,6 @@ async function buildFullTimeSvg(options) {
     scorersB = [],
     season = cfg.defaultSeason,
     matchweek = 'RODADA 1',
-    statusLabel = 'FIM DE JOGO',
     bgImageUrl,
     leagueLogoPath,
   } = options;
@@ -364,7 +345,7 @@ async function buildFullTimeSvg(options) {
   const metricsA = computeTeamNameMetrics(teamA.name, scoreA, cfg);
   const metricsB = computeTeamNameMetrics(teamB.name, scoreB, cfg);
 
-  let svg = getTemplate(cfg.templateFile);
+  let svg = getTemplate();
 
   if (metricsA.fontSize !== 58 || metricsA.scoreExtraOffset > 0) {
     const { x, y } = cfg.teamNameAnchorA;
@@ -386,14 +367,13 @@ async function buildFullTimeSvg(options) {
     [cfg.logoPlaceholder]: escapeXml(leagueLogoUri),
     '{{SEASON}}': escapeXml(String(season).trim().toUpperCase()),
     '{{MATCHWEEK}}': escapeXml(String(matchweek).trim().toUpperCase()),
-    '{{STATUS_LABEL}}': escapeXml(String(statusLabel).trim().toUpperCase()),
     '{{TEAM_A_LOGO_URI}}': escapeXml(teamALogoUri),
     '{{TEAM_A_NAME}}': escapeXml(metricsA.name),
     '{{SCORE_A}}': escapeXml(scoreA),
     '{{SCORE_B}}': escapeXml(scoreB),
     '{{TEAM_B_NAME}}': escapeXml(metricsB.name),
     '{{TEAM_B_LOGO_URI}}': escapeXml(teamBLogoUri),
-    '{{SCORERS_SVG_ROWS}}': buildScorersSvgRows(scorersA, scorersB, theme),
+    '{{SCORERS_SVG_ROWS}}': buildScorersSvgRows(scorersA, scorersB),
   };
 
   bgDataUri = null;
