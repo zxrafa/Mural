@@ -13,27 +13,35 @@ const {
   Options,
   SlashCommandBuilder,
   AttachmentBuilder,
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonStyle,
-  StringSelectMenuBuilder,
-  ModalBuilder,
-  TextInputBuilder,
-  TextInputStyle,
-  ContainerBuilder,
-  SectionBuilder,
-  TextDisplayBuilder,
-  SeparatorBuilder,
-  SeparatorSpacingSize,
-  MediaGalleryBuilder,
-  MediaGalleryItemBuilder,
   MessageFlags,
   REST,
   Routes,
 } = require('discord.js');
 const { renderPoster } = require('./posterGenerator');
 const { CLUBS } = require('./clubs');
-const { clubs: CLUB_EMOJI_IDS, ...UI_EMOJI_IDS } = require('./emojis.json');
+const {
+  MURAL_CORAL,
+  MURAL_PEACH,
+  UTSD_LOGO_PATH,
+  UI_EMOJI_IDS,
+  CLUB_EMOJI_IDS,
+  E,
+  slugifyTeam,
+  getClub,
+  clubLogoPath,
+  parseScorers,
+  parseScoreString,
+  parseCustomId,
+  recoverSessionFromMessage,
+  buildStep1View,
+  buildStep2View,
+  buildStep3View,
+  buildStep4View,
+  buildSvgFileView,
+  buildClubsDirectoryView,
+  buildScoreModal,
+  buildInfoContainer,
+} = require('./wizard');
 
 const TOKEN = process.env.DISCORD_TOKEN;
 if (!TOKEN) {
@@ -43,22 +51,9 @@ if (!TOKEN) {
 
 const DEFAULT_SEASON = process.env.DEFAULT_SEASON || 'TEMPORADA 8';
 const DEFAULT_MATCHWEEK = process.env.DEFAULT_MATCHWEEK || 'RODADA 1';
-const CLUBS_DIR = path.join(__dirname, 'assets', 'clubs');
-const UTSD_LOGO_PATH = path.join(__dirname, 'assets', 'utsd-logo.png');
-
-// Identidade visual do bot Mural (extraída da logo oficial)
-const MURAL_CORAL = 0xf86050;
-const MURAL_PEACH = 0xf8d0c8;
 const INVITE_PERMISSIONS = '52224';
 
-// Emojis personalizados criados diretamente no app Mural (Iconify + barra de progresso + 32 clubes)
-const E = Object.freeze(
-  Object.fromEntries(Object.entries(UI_EMOJI_IDS).map(([name, id]) => [name, `<:${name}:${id}>`]))
-);
-
-const LEAGUES = ['Premier League', 'La Liga', 'Serie A TIM', 'Ligue 1'];
-
-// Sessões leves persistidas em disco (somente texto/URLs, TTL 60 min, máx. 40 simultâneas)
+// Sessões persistidas em disco (TTL 60 min, máx. 40). Se perder cache, recupera do próprio card!
 const SESSIONS_FILE = path.join(__dirname, 'sessions.json');
 const SESSION_TTL_MS = 60 * 60 * 1000;
 const MAX_SESSIONS = 40;
@@ -75,62 +70,19 @@ function loadSessions() {
       }
     }
   } catch {
-    // Se corrompido, inicia limpo
+    // Se arquivo corromper, inicia limpo (recuperação stateless continua funcionando)
   }
 }
 
 function saveSessions() {
   try {
-    const obj = Object.fromEntries(sessions.entries());
-    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(obj));
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(Object.fromEntries(sessions.entries())));
   } catch {
     // Ignora falha pontual de disco para não derrubar interação
   }
 }
 
 loadSessions();
-
-function createSession(userId, photoUrl) {
-  cleanupSessions();
-  if (sessions.size >= MAX_SESSIONS) {
-    const oldestKey = sessions.keys().next().value;
-    if (oldestKey) sessions.delete(oldestKey);
-  }
-  const id = crypto.randomBytes(4).toString('hex');
-  const session = {
-    id,
-    userId,
-    photoUrl,
-    step: 1,
-    leagueA: 'Premier League',
-    leagueB: 'La Liga',
-    teamACode: null,
-    teamBCode: null,
-    scoreA: 0,
-    scoreB: 0,
-    rawGoalsA: '',
-    rawGoalsB: '',
-    season: DEFAULT_SEASON,
-    matchweek: DEFAULT_MATCHWEEK,
-    createdAt: Date.now(),
-  };
-  sessions.set(id, session);
-  saveSessions();
-  return session;
-}
-
-function getSession(id, userId) {
-  const s = sessions.get(id);
-  if (!s) return null;
-  if (Date.now() - s.createdAt > SESSION_TTL_MS) {
-    sessions.delete(id);
-    saveSessions();
-    return null;
-  }
-  if (s.userId !== userId) return null;
-  s.createdAt = Date.now();
-  return s;
-}
 
 function cleanupSessions() {
   const now = Date.now();
@@ -146,417 +98,55 @@ function cleanupSessions() {
 
 setInterval(cleanupSessions, 10 * 60 * 1000).unref();
 
-function normalizeText(value) {
-  return String(value ?? '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .trim();
-}
-
-function slugifyTeam(name) {
-  return normalizeText(name)
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-}
-
-function getClub(code) {
-  return CLUBS.find((c) => c.code === code) || null;
-}
-
-function getClubEmojiObject(club) {
-  const appId = club ? CLUB_EMOJI_IDS[club.code] : null;
-  return appId ? { id: appId, name: `club_${club.code.toLowerCase()}` } : undefined;
-}
-
-function clubEmoji(club) {
-  const obj = getClubEmojiObject(club);
-  return obj ? `<:${obj.name}:${obj.id}>` : E.m_shield;
-}
-
-function clubLogoPath(club) {
-  return path.join(CLUBS_DIR, `${club.code.toLowerCase()}.png`);
-}
-
-function minuteSortKey(min) {
-  const m = String(min ?? '').match(/^(\d+)(?:\+(\d+))?$/);
-  if (!m) return 9999;
-  return Number(m[1]) + (m[2] ? Number(m[2]) * 0.01 : 0);
-}
-
-/**
- * Agrupa múltiplos gols do mesmo jogador em ordem cronológica.
- * Aceita: "Hulk 9, Hulk 58", "Hulk 9 58", "Hulk (9, 58, 90+2)" e "18' Flaco López".
- */
-function parseScorers(raw) {
-  if (!raw || !String(raw).trim()) return [];
-  const entries = [];
-  let current = '';
-  let parenDepth = 0;
-  for (const ch of String(raw)) {
-    if (ch === '(') parenDepth += 1;
-    else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
-    if (parenDepth === 0 && (ch === ',' || ch === ';' || ch === '|' || ch === '\n')) {
-      if (current.trim()) entries.push(current.trim());
-      current = '';
-    } else {
-      current += ch;
-    }
+function createSession(userId, photoUrl) {
+  cleanupSessions();
+  if (sessions.size >= MAX_SESSIONS) {
+    const oldestKey = sessions.keys().next().value;
+    if (oldestKey) sessions.delete(oldestKey);
   }
-  if (current.trim()) entries.push(current.trim());
-
-  const grouped = new Map();
-  const addGoal = (name, mins) => {
-    const cleanName = String(name ?? '').trim();
-    if (!cleanName) return;
-    const key = normalizeText(cleanName);
-    if (!grouped.has(key)) grouped.set(key, { name: cleanName, minutes: [] });
-    const target = grouped.get(key);
-    for (const min of mins) {
-      const cleanMin = String(min ?? '').replace(/'/g, '').trim();
-      if (cleanMin) target.minutes.push(cleanMin);
-    }
+  const id = crypto.randomBytes(4).toString('hex');
+  const session = {
+    id,
+    userId,
+    photoUrl,
+    step: 1,
+    leagueIdx: 0,
+    teamACode: null,
+    teamBCode: null,
+    scoreA: 0,
+    scoreB: 0,
+    rawGoalsA: '',
+    rawGoalsB: '',
+    season: DEFAULT_SEASON,
+    matchweek: DEFAULT_MATCHWEEK,
+    createdAt: Date.now(),
   };
-
-  for (const entry of entries) {
-    const parenMatch = entry.match(/^(.+?)\s*\(([\d+\s',]+)\)$/);
-    if (parenMatch) {
-      addGoal(parenMatch[1], parenMatch[2].match(/\d+(?:\+\d+)?/g) || []);
-      continue;
-    }
-    const endMultiMatch = entry.match(/^(.+?)\s+((?:\d+(?:\+\d+)?'?\s*)+)$/);
-    if (endMultiMatch) {
-      addGoal(endMultiMatch[1], endMultiMatch[2].match(/\d+(?:\+\d+)?/g) || []);
-      continue;
-    }
-    const startMatch = entry.match(/^\(?(\d+(?:\+\d+)?)'?\)?\s+(.+)$/);
-    if (startMatch) {
-      addGoal(startMatch[2], [startMatch[1]]);
-      continue;
-    }
-    addGoal(entry, []);
-  }
-
-  return Array.from(grouped.values()).map(({ name, minutes }) => ({
-    name,
-    minute: [...minutes]
-      .sort((a, b) => minuteSortKey(a) - minuteSortKey(b))
-      .map((m) => `${m}'`)
-      .join(', '),
-  }));
-}
-
-function parseScoreString(raw) {
-  const m = String(raw ?? '').trim().match(/^(\d{1,2})\s*[xX×:\-]\s*(\d{1,2})$/);
-  if (!m) return null;
-  return { scoreA: Number(m[1]), scoreB: Number(m[2]) };
+  sessions.set(id, session);
+  saveSessions();
+  return session;
 }
 
 /**
- * Monta a barra de progresso visual (6 segmentos contínuos) com os emojis próprios do Mural.
+ * Busca sessão na memória/disco; se ausente (reinício, redeploy ou múltiplas réplicas),
+ * reconstrói automaticamente a partir do customId + Thumbnail/TextDisplay do próprio card!
  */
-function progressBar(step, total = 3) {
-  const segments = 6;
-  const filled = Math.max(1, Math.min(segments, Math.round((step / total) * segments)));
-  const icons = [];
-  for (let i = 0; i < segments; i += 1) {
-    const on = i < filled;
-    if (i === 0) icons.push(on ? E.m_bar_l_on : E.m_bar_l_off);
-    else if (i === segments - 1) icons.push(on ? E.m_bar_r_on : E.m_bar_r_off);
-    else icons.push(on ? E.m_bar_m_on : E.m_bar_m_off);
-  }
-  const label = step >= total ? 'Pronto' : `Etapa ${step}/${total}`;
-  return `${icons.join('')}  \`${label}\``;
-}
-
-function formatScorersInline(scorers) {
-  if (!scorers.length) return '*— nenhum gol registrado*';
-  return scorers.map((s) => `${E.m_ball} **${s.name}** \`${s.minute || '—'}\``).join('\n');
-}
-
-function buildStep1View(session) {
-  const teamA = getClub(session.teamACode);
-  const teamB = getClub(session.teamBCode);
-  const ready = Boolean(teamA && teamB);
-
-  const container = new ContainerBuilder()
-    .setAccentColor(MURAL_CORAL)
-    .addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(
-        `## ${E.m_shield}  Mural · Novo Placar\n` +
-          `${progressBar(1, 3)}\n` +
-          `> Escolha os dois times para começar.`
-      )
-    )
-    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
-    .addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(
-        `**Casa:** ${teamA ? `${clubEmoji(teamA)} **${teamA.shortName}**` : '`selecione abaixo`'}\n` +
-          `**Fora:** ${teamB ? `${clubEmoji(teamB)} **${teamB.shortName}**` : '`selecione abaixo`'}`
-      )
-    )
-    .addSeparatorComponents(new SeparatorBuilder().setDivider(false).setSpacing(SeparatorSpacingSize.Small));
-
-  // Seletor de liga para filtrar rapidamente (evita poluir com 32 itens)
-  const leagueSelect = new StringSelectMenuBuilder()
-    .setCustomId(`mural:league:${session.id}`)
-    .setPlaceholder(`Liga: ${session.leagueA} / ${session.leagueB} (clique para filtrar)`)
-    .addOptions(
-      LEAGUES.map((lg) => ({
-        label: lg,
-        value: lg,
-        description: `Mostrar clubes da ${lg}`,
-        emoji: { id: UI_EMOJI_IDS.m_trophy, name: 'm_trophy' },
-      }))
-    );
-
-  const clubsA = CLUBS.filter((c) => c.league === session.leagueA);
-  const selectA = new StringSelectMenuBuilder()
-    .setCustomId(`mural:teamA:${session.id}`)
-    .setPlaceholder(`Time da casa (${session.leagueA})`)
-    .addOptions(
-      clubsA.map((c) => ({
-        label: c.shortName,
-        value: c.code,
-        description: `${c.code} · ${c.league}`,
-        emoji: getClubEmojiObject(c),
-        default: session.teamACode === c.code,
-      }))
-    );
-
-  const clubsB = CLUBS.filter((c) => c.league === session.leagueB);
-  const selectB = new StringSelectMenuBuilder()
-    .setCustomId(`mural:teamB:${session.id}`)
-    .setPlaceholder(`Time de fora (${session.leagueB})`)
-    .addOptions(
-      clubsB.map((c) => ({
-        label: c.shortName,
-        value: c.code,
-        description: `${c.code} · ${c.league}`,
-        emoji: getClubEmojiObject(c),
-        default: session.teamBCode === c.code,
-      }))
-    );
-
-  const buttons = new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`mural:swap:${session.id}`)
-      .setLabel('Alternar ligas')
-      .setEmoji({ id: UI_EMOJI_IDS.m_trophy, name: 'm_trophy' })
-      .setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder()
-      .setCustomId(`mural:to2:${session.id}`)
-      .setLabel('Próximo')
-      .setEmoji({ id: UI_EMOJI_IDS.m_next, name: 'm_next' })
-      .setStyle(ButtonStyle.Primary)
-      .setDisabled(!ready)
-  );
-
-  container
-    .addActionRowComponents(new ActionRowBuilder().addComponents(leagueSelect))
-    .addActionRowComponents(new ActionRowBuilder().addComponents(selectA))
-    .addActionRowComponents(new ActionRowBuilder().addComponents(selectB))
-    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
-    .addActionRowComponents(buttons);
-
-  return [container];
-}
-
-function buildStep2View(session) {
-  const teamA = getClub(session.teamACode);
-  const teamB = getClub(session.teamBCode);
-  const scorersA = parseScorers(session.rawGoalsA);
-  const scorersB = parseScorers(session.rawGoalsB);
-
-  const container = new ContainerBuilder()
-    .setAccentColor(MURAL_CORAL)
-    .addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(
-        `## ${E.m_edit}  Mural · Placar e Gols\n` +
-          `${progressBar(2, 3)}`
-      )
-    )
-    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
-    .addSectionComponents(
-      new SectionBuilder()
-        .addTextDisplayComponents(
-          new TextDisplayBuilder().setContent(
-            `### ${clubEmoji(teamA)} ${teamA.shortName}   **${session.scoreA} × ${session.scoreB}**   ${teamB.shortName} ${clubEmoji(teamB)}\n` +
-              `-# ${E.m_calendar}  ${session.season.toUpperCase()}  •  ${session.matchweek.toUpperCase()}`
-          )
-        )
-        .setButtonAccessory(
-          new ButtonBuilder()
-            .setCustomId(`mural:modal:${session.id}`)
-            .setLabel('Editar dados')
-            .setEmoji({ id: UI_EMOJI_IDS.m_edit, name: 'm_edit' })
-            .setStyle(ButtonStyle.Secondary)
-        )
-    )
-    .addSeparatorComponents(new SeparatorBuilder().setDivider(false).setSpacing(SeparatorSpacingSize.Small))
-    .addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(
-        `**${teamA.shortName}**\n${formatScorersInline(scorersA)}\n\n` +
-          `**${teamB.shortName}**\n${formatScorersInline(scorersB)}`
-      )
-    )
-    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
-    .addActionRowComponents(
-      new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-          .setCustomId(`mural:to1:${session.id}`)
-          .setLabel('Voltar')
-          .setEmoji({ id: UI_EMOJI_IDS.m_back, name: 'm_back' })
-          .setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder()
-          .setCustomId(`mural:generate:${session.id}`)
-          .setLabel('Gerar arte')
-          .setEmoji({ id: UI_EMOJI_IDS.m_sparkles, name: 'm_sparkles' })
-          .setStyle(ButtonStyle.Success)
-      )
-    );
-
-  return [container];
-}
-
-function buildStep3View(session, attachmentName, isPublic = false) {
-  const teamA = getClub(session.teamACode);
-  const teamB = getClub(session.teamBCode);
-
-  const container = new ContainerBuilder()
-    .setAccentColor(MURAL_CORAL)
-    .addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(
-        (isPublic
-          ? `### ${clubEmoji(teamA)} ${teamA.shortName}   **${session.scoreA} × ${session.scoreB}**   ${teamB.shortName} ${clubEmoji(teamB)}\n` +
-            `-# ${E.m_calendar}  ${session.season.toUpperCase()}  •  ${session.matchweek.toUpperCase()}  ·  Gerado por **Mural**`
-          : `## ${E.m_check}  Mural · Arte Pronta!\n` +
-            `${progressBar(3, 3)}\n` +
-            `> ${clubEmoji(teamA)} **${teamA.shortName}** \`${session.scoreA} × ${session.scoreB}\` **${teamB.shortName}** ${clubEmoji(teamB)}  ·  ${E.m_calendar} ${session.season.toUpperCase()} • ${session.matchweek.toUpperCase()}`)
-      )
-    )
-    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
-    .addMediaGalleryComponents(
-      new MediaGalleryBuilder().addItems(
-        new MediaGalleryItemBuilder()
-          .setURL(`attachment://${attachmentName}`)
-          .setDescription(`${teamA.name} ${session.scoreA} x ${session.scoreB} ${teamB.name}`)
-      )
-    );
-
-  if (!isPublic) {
-    container
-      .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
-      .addActionRowComponents(
-        new ActionRowBuilder().addComponents(
-          new ButtonBuilder()
-            .setCustomId(`mural:publish:${session.id}`)
-            .setLabel('Publicar')
-            .setEmoji({ id: UI_EMOJI_IDS.m_send, name: 'm_send' })
-            .setStyle(ButtonStyle.Success),
-          new ButtonBuilder()
-            .setCustomId(`mural:svg:${session.id}`)
-            .setLabel('Baixar SVG')
-            .setEmoji({ id: UI_EMOJI_IDS.m_download, name: 'm_download' })
-            .setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder()
-            .setCustomId(`mural:to2:${session.id}`)
-            .setLabel('Editar placar')
-            .setEmoji({ id: UI_EMOJI_IDS.m_edit, name: 'm_edit' })
-            .setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder()
-            .setCustomId(`mural:to1:${session.id}`)
-            .setLabel('Trocar times')
-            .setEmoji({ id: UI_EMOJI_IDS.m_shield, name: 'm_shield' })
-            .setStyle(ButtonStyle.Secondary)
-        )
-      );
+function resolveSession(parsed, userId, message) {
+  if (!parsed) return null;
+  const cached = sessions.get(parsed.sid);
+  if (cached && cached.userId === userId && Date.now() - cached.createdAt <= SESSION_TTL_MS) {
+    cached.createdAt = Date.now();
+    return cached;
   }
 
-  return [container];
-}
+  const recovered = recoverSessionFromMessage(parsed, userId, message, {
+    season: DEFAULT_SEASON,
+    matchweek: DEFAULT_MATCHWEEK,
+  });
+  if (!recovered) return null;
 
-function buildClubsDirectoryView() {
-  const container = new ContainerBuilder()
-    .setAccentColor(MURAL_CORAL)
-    .addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(
-        `## ${E.m_trophy}  Clubes da UTSD\n` +
-          `> ${CLUBS.length} escudos oficiais prontos para usar no \`/placar\`.`
-      )
-    )
-    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
-
-  for (let i = 0; i < LEAGUES.length; i += 1) {
-    const league = LEAGUES[i];
-    const items = CLUBS.filter((c) => c.league === league)
-      .map((c) => `${clubEmoji(c)} **${c.shortName}**`)
-      .join('  ·  ');
-
-    container.addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(`**${league}**\n${items}`)
-    );
-
-    if (i < LEAGUES.length - 1) {
-      container.addSeparatorComponents(new SeparatorBuilder().setDivider(false).setSpacing(SeparatorSpacingSize.Small));
-    }
-  }
-
-  return [container];
-}
-
-function buildScoreModal(session) {
-  const teamA = getClub(session.teamACode);
-  const teamB = getClub(session.teamBCode);
-
-  return new ModalBuilder()
-    .setCustomId(`mural:scoremodal:${session.id}`)
-    .setTitle('Placar e Gols')
-    .addComponents(
-      new ActionRowBuilder().addComponents(
-        new TextInputBuilder()
-          .setCustomId('score')
-          .setLabel('Placar (ex: 3x1)')
-          .setStyle(TextInputStyle.Short)
-          .setRequired(true)
-          .setValue(`${session.scoreA}x${session.scoreB}`)
-          .setPlaceholder('3x1')
-      ),
-      new ActionRowBuilder().addComponents(
-        new TextInputBuilder()
-          .setCustomId('goals_a')
-          .setLabel(`Gols · ${teamA.shortName} (ex: Haaland 18 64)`)
-          .setStyle(TextInputStyle.Short)
-          .setRequired(false)
-          .setValue(session.rawGoalsA)
-          .setPlaceholder('Mbappé 18 64, Vini Jr 82')
-      ),
-      new ActionRowBuilder().addComponents(
-        new TextInputBuilder()
-          .setCustomId('goals_b')
-          .setLabel(`Gols · ${teamB.shortName} (opcional)`)
-          .setStyle(TextInputStyle.Short)
-          .setRequired(false)
-          .setValue(session.rawGoalsB)
-          .setPlaceholder('Yamal 41')
-      ),
-      new ActionRowBuilder().addComponents(
-        new TextInputBuilder()
-          .setCustomId('season')
-          .setLabel('Temporada')
-          .setStyle(TextInputStyle.Short)
-          .setRequired(false)
-          .setValue(session.season)
-      ),
-      new ActionRowBuilder().addComponents(
-        new TextInputBuilder()
-          .setCustomId('matchweek')
-          .setLabel('Rodada')
-          .setStyle(TextInputStyle.Short)
-          .setRequired(false)
-          .setValue(session.matchweek)
-      )
-    );
+  sessions.set(recovered.id, recovered);
+  saveSessions();
+  return recovered;
 }
 
 function buildCommands() {
@@ -581,6 +171,9 @@ function formatRssMb() {
 async function generateSessionResult(session, formato = 'png') {
   const teamA = getClub(session.teamACode);
   const teamB = getClub(session.teamBCode);
+  if (!teamA || !teamB) {
+    throw new Error('Selecione os dois times antes de gerar a arte.');
+  }
   return renderPoster(
     {
       teamA: { name: teamA.name, logoPath: clubLogoPath(teamA) },
@@ -598,7 +191,7 @@ async function generateSessionResult(session, formato = 'png') {
   );
 }
 
-// Cliente Discord ultra-enxuto: zero cache de mensagens, membros, usuários, reações, voz, emojis, etc.
+// Cliente Discord ultra-enxuto: zero cache desnecessário
 const client = new Client({
   intents: [GatewayIntentBits.Guilds],
   makeCache: Options.cacheWithLimits({
@@ -664,16 +257,12 @@ client.on(Events.GuildCreate, async (guild) => {
   }
 });
 
-function expiredContainer() {
-  return [
-    new ContainerBuilder()
-      .setAccentColor(MURAL_PEACH)
-      .addTextDisplayComponents(
-        new TextDisplayBuilder().setContent(
-          `${E.m_image}  Esta sessão expirou. Use \`/placar\` novamente para criar uma nova arte.`
-        )
-      ),
-  ];
+function expiredView() {
+  return buildInfoContainer(
+    E.m_image,
+    'Esta sessão expirou. Use `/placar` novamente para criar uma nova arte.',
+    MURAL_PEACH
+  );
 }
 
 client.on(Events.InteractionCreate, async (interaction) => {
@@ -692,13 +281,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         const foto = interaction.options.getAttachment('foto', true);
         if (foto.contentType && !foto.contentType.startsWith('image/')) {
           await interaction.reply({
-            components: [
-              new ContainerBuilder()
-                .setAccentColor(MURAL_CORAL)
-                .addTextDisplayComponents(
-                  new TextDisplayBuilder().setContent(`${E.m_image}  Envie uma imagem válida (PNG, JPG ou WebP).`)
-                ),
-            ],
+            components: buildInfoContainer(E.m_image, 'Envie uma imagem válida (PNG, JPG ou WebP).'),
             flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
           });
           return;
@@ -715,65 +298,27 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
 
     // ── Select menus ────────────────────────────────────────────────────────
-    if (interaction.isStringSelectMenu() && interaction.customId.startsWith('mural:')) {
-      const [, action, sid] = interaction.customId.split(':');
-      const session = getSession(sid, interaction.user.id);
+    if (interaction.isStringSelectMenu() && interaction.customId.startsWith('m:')) {
+      const parsed = parseCustomId(interaction.customId);
+      const session = resolveSession(parsed, interaction.user.id, interaction.message);
       if (!session) {
-        await interaction.update({ components: expiredContainer(), flags: MessageFlags.IsComponentsV2 });
+        await interaction.update({ components: expiredView(), flags: MessageFlags.IsComponentsV2 });
         return;
       }
 
-      const value = interaction.values[0];
-      if (action === 'league') {
-        session.leagueA = value;
-        session.leagueB = value;
-      } else if (action === 'teamA') {
-        session.teamACode = value;
-      } else if (action === 'teamB') {
-        session.teamBCode = value;
-      }
-      saveSessions();
-
-      await interaction.update({
-        components: buildStep1View(session),
-        flags: MessageFlags.IsComponentsV2,
-      });
-      return;
-    }
-
-    // ── Buttons ─────────────────────────────────────────────────────────────
-    if (interaction.isButton() && interaction.customId.startsWith('mural:')) {
-      const [, action, sid] = interaction.customId.split(':');
-      const session = getSession(sid, interaction.user.id);
-      if (!session) {
-        await interaction.update({ components: expiredContainer(), flags: MessageFlags.IsComponentsV2 });
-        return;
-      }
-
-      if (action === 'swap') {
-        const idxA = (LEAGUES.indexOf(session.leagueA) + 1) % LEAGUES.length;
-        const idxB = (idxA + 1) % LEAGUES.length;
-        session.leagueA = LEAGUES[idxA];
-        session.leagueB = LEAGUES[idxB];
+      const selected = interaction.values[0];
+      if (!getClub(selected)) {
         await interaction.update({
-          components: buildStep1View(session),
+          components: buildInfoContainer(E.m_shield, 'Clube inválido. Tente novamente.'),
           flags: MessageFlags.IsComponentsV2,
         });
         return;
       }
 
-      if (action === 'to1') {
-        session.step = 1;
-        await interaction.update({
-          components: buildStep1View(session),
-          attachments: [],
-          flags: MessageFlags.IsComponentsV2,
-        });
-        return;
-      }
-
-      if (action === 'to2') {
+      if (parsed.action === 'ta') {
+        session.teamACode = selected;
         session.step = 2;
+        saveSessions();
         await interaction.update({
           components: buildStep2View(session),
           attachments: [],
@@ -782,21 +327,119 @@ client.on(Events.InteractionCreate, async (interaction) => {
         return;
       }
 
-      if (action === 'modal') {
+      if (parsed.action === 'tb') {
+        session.teamBCode = selected;
+        session.step = 3;
+        saveSessions();
+        await interaction.update({
+          components: buildStep3View(session),
+          attachments: [],
+          flags: MessageFlags.IsComponentsV2,
+        });
+        return;
+      }
+      return;
+    }
+
+    // ── Buttons ─────────────────────────────────────────────────────────────
+    if (interaction.isButton() && interaction.customId.startsWith('m:')) {
+      const parsed = parseCustomId(interaction.customId);
+      const session = resolveSession(parsed, interaction.user.id, interaction.message);
+      if (!session) {
+        await interaction.update({ components: expiredView(), flags: MessageFlags.IsComponentsV2 });
+        return;
+      }
+
+      const { action } = parsed;
+
+      // Filtro de liga na Etapa 1 (l10..l13)
+      if (/^l1[0-3]$/.test(action)) {
+        session.leagueIdx = Number(action[2]);
+        session.step = 1;
+        saveSessions();
+        await interaction.update({
+          components: buildStep1View(session),
+          attachments: [],
+          flags: MessageFlags.IsComponentsV2,
+        });
+        return;
+      }
+
+      // Filtro de liga na Etapa 2 (l20..l23)
+      if (/^l2[0-3]$/.test(action)) {
+        session.leagueIdx = Number(action[2]);
+        session.step = 2;
+        saveSessions();
+        await interaction.update({
+          components: buildStep2View(session),
+          attachments: [],
+          flags: MessageFlags.IsComponentsV2,
+        });
+        return;
+      }
+
+      if (action === 's1') {
+        session.step = 1;
+        saveSessions();
+        await interaction.update({
+          components: buildStep1View(session),
+          attachments: [],
+          flags: MessageFlags.IsComponentsV2,
+        });
+        return;
+      }
+
+      if (action === 's2') {
+        session.step = 2;
+        saveSessions();
+        await interaction.update({
+          components: buildStep2View(session),
+          attachments: [],
+          flags: MessageFlags.IsComponentsV2,
+        });
+        return;
+      }
+
+      if (action === 's3') {
+        session.step = 3;
+        saveSessions();
+        await interaction.update({
+          components: buildStep3View(session),
+          attachments: [],
+          flags: MessageFlags.IsComponentsV2,
+        });
+        return;
+      }
+
+      if (action === 'inv') {
+        [session.teamACode, session.teamBCode] = [session.teamBCode, session.teamACode];
+        [session.scoreA, session.scoreB] = [session.scoreB, session.scoreA];
+        [session.rawGoalsA, session.rawGoalsB] = [session.rawGoalsB, session.rawGoalsA];
+        saveSessions();
+        await interaction.update({
+          components: buildStep3View(session),
+          attachments: [],
+          flags: MessageFlags.IsComponentsV2,
+        });
+        return;
+      }
+
+      if (action === 'mod') {
         await interaction.showModal(buildScoreModal(session));
         return;
       }
 
-      if (action === 'generate') {
+      if (action === 'gen') {
         await interaction.deferUpdate();
         const { pngBuffer } = await generateSessionResult(session, 'png');
         const teamA = getClub(session.teamACode);
         const teamB = getClub(session.teamBCode);
         const fileName = `mural-${slugifyTeam(teamA.shortName)}-${slugifyTeam(teamB.shortName)}.png`;
-        session.step = 3;
+        session.step = 4;
+        saveSessions();
 
         await interaction.editReply({
-          components: buildStep3View(session, fileName, false),
+          components: buildStep4View(session, fileName, false),
           files: [new AttachmentBuilder(pngBuffer, { name: fileName })],
           attachments: [],
           flags: MessageFlags.IsComponentsV2,
@@ -805,27 +448,40 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
 
       if (action === 'svg') {
-        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        await interaction.deferReply({ flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral });
         const { svgMarkup } = await generateSessionResult(session, 'svg');
         const teamA = getClub(session.teamACode);
         const teamB = getClub(session.teamBCode);
         const fileName = `mural-${slugifyTeam(teamA.shortName)}-${slugifyTeam(teamB.shortName)}.svg`;
         await interaction.editReply({
-          content: `${E.m_download}  Arquivo vetorial pronto:`,
+          components: buildSvgFileView(fileName),
           files: [new AttachmentBuilder(Buffer.from(svgMarkup, 'utf8'), { name: fileName })],
+          flags: MessageFlags.IsComponentsV2,
         });
         return;
       }
 
-      if (action === 'publish') {
+      if (action === 'pub') {
         await interaction.deferUpdate();
+        const channel = interaction.channel || (await client.channels.fetch(interaction.channelId).catch(() => null));
+        if (!channel || !channel.isTextBased() || typeof channel.send !== 'function') {
+          await interaction.followUp({
+            components: buildInfoContainer(
+              E.m_shield,
+              'Não consegui acessar este canal para publicar. Verifique as permissões do Mural.'
+            ),
+            flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+          });
+          return;
+        }
+
         const { pngBuffer } = await generateSessionResult(session, 'png');
         const teamA = getClub(session.teamACode);
         const teamB = getClub(session.teamBCode);
         const fileName = `mural-${slugifyTeam(teamA.shortName)}-${slugifyTeam(teamB.shortName)}.png`;
 
-        await interaction.channel.send({
-          components: buildStep3View(session, fileName, true),
+        await channel.send({
+          components: buildStep4View(session, fileName, true),
           files: [new AttachmentBuilder(pngBuffer, { name: fileName })],
           flags: MessageFlags.IsComponentsV2,
         });
@@ -833,15 +489,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
         sessions.delete(session.id);
         saveSessions();
         await interaction.editReply({
-          components: [
-            new ContainerBuilder()
-              .setAccentColor(MURAL_CORAL)
-              .addTextDisplayComponents(
-                new TextDisplayBuilder().setContent(
-                  `${E.m_check}  **Placar publicado no canal!** Use \`/placar\` quando quiser criar outro.`
-                )
-              ),
-          ],
+          components: buildInfoContainer(
+            E.m_check,
+            '**Placar publicado no canal!** Use `/placar` quando quiser criar outro.'
+          ),
           attachments: [],
           files: [],
           flags: MessageFlags.IsComponentsV2,
@@ -851,58 +502,69 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
 
     // ── Modal submit ────────────────────────────────────────────────────────
-    if (interaction.isModalSubmit() && interaction.customId.startsWith('mural:scoremodal:')) {
-      const sid = interaction.customId.split(':')[2];
-      const session = getSession(sid, interaction.user.id);
+    if (interaction.isModalSubmit() && interaction.customId.startsWith('m:sub:')) {
+      const parsed = parseCustomId(interaction.customId);
+      const session = resolveSession(parsed, interaction.user.id, interaction.message);
       if (!session) {
         await interaction.reply({
-          components: expiredContainer(),
+          components: expiredView(),
           flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
         });
         return;
       }
 
-      const parsed = parseScoreString(interaction.fields.getTextInputValue('score'));
-      if (!parsed) {
+      const parsedScore = parseScoreString(interaction.fields.getTextInputValue('score'));
+      if (!parsedScore) {
         await interaction.reply({
-          components: [
-            new ContainerBuilder()
-              .setAccentColor(MURAL_CORAL)
-              .addTextDisplayComponents(
-                new TextDisplayBuilder().setContent(`${E.m_edit}  Formato de placar inválido. Use algo como \`3x1\`.`)
-              ),
-          ],
+          components: buildInfoContainer(E.m_edit, 'Formato de placar inválido. Use algo como `3x1`.'),
           flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
         });
         return;
       }
 
-      session.scoreA = parsed.scoreA;
-      session.scoreB = parsed.scoreB;
+      session.scoreA = parsedScore.scoreA;
+      session.scoreB = parsedScore.scoreB;
       session.rawGoalsA = interaction.fields.getTextInputValue('goals_a').trim();
       session.rawGoalsB = interaction.fields.getTextInputValue('goals_b').trim();
       session.season = interaction.fields.getTextInputValue('season').trim() || DEFAULT_SEASON;
       session.matchweek = interaction.fields.getTextInputValue('matchweek').trim() || DEFAULT_MATCHWEEK;
+      session.step = 3;
       saveSessions();
 
-      await interaction.update({
-        components: buildStep2View(session),
-        flags: MessageFlags.IsComponentsV2,
-      });
+      if (interaction.isFromMessage()) {
+        await interaction.update({
+          components: buildStep3View(session),
+          flags: MessageFlags.IsComponentsV2,
+        });
+      } else {
+        await interaction.reply({
+          components: buildStep3View(session),
+          flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+        });
+      }
     }
   } catch (err) {
+    // 10062 = Unknown interaction | 40060 = Already acknowledged -> sintoma clássico de 2 bots com o mesmo token
+    if (err.code === 10062 || err.code === 40060) {
+      console.warn(
+        `[AVISO] Interação já respondida ou expirada (${err.code}). ` +
+          'Verifique se há duas instâncias do bot rodando com o mesmo DISCORD_TOKEN!'
+      );
+      return;
+    }
+
     console.error('Erro na interação:', err.code || '', err.status || '', err.message);
     if (err.rawError) console.error('rawError:', JSON.stringify(err.rawError));
+
+    let userText = 'Ocorreu um erro ao processar. Verifique a imagem e tente novamente.';
+    if (err.code === 50013 || err.code === 50001) {
+      userText = 'O Mural não tem permissão neste canal (**Ver Canal**, **Enviar Mensagens** e **Anexar Arquivos**).';
+    } else if (/WebP|Formato de imagem|exceeds|limit/i.test(err.message || '')) {
+      userText = err.message;
+    }
+
     const msg = {
-      components: [
-        new ContainerBuilder()
-          .setAccentColor(MURAL_CORAL)
-          .addTextDisplayComponents(
-            new TextDisplayBuilder().setContent(
-              `${E.m_image}  Ocorreu um erro ao processar. Verifique as permissões/imagem e tente novamente.`
-            )
-          ),
-      ],
+      components: buildInfoContainer(E.m_image, userText),
       flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
     };
     if (interaction.replied || interaction.deferred) {
@@ -925,6 +587,10 @@ const server = http.createServer((req, res) => {
       rss_mb: Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(1)),
     })
   );
+});
+
+server.on('error', (err) => {
+  console.error(`Erro no servidor HTTP (porta ${PORT}):`, err.message);
 });
 
 server.listen(PORT, '0.0.0.0', () => {

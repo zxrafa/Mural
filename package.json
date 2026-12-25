@@ -10,7 +10,8 @@
   "scripts": {
     "start": "node --optimize-for-size --max-old-space-size=96 --expose-gc bot.js",
     "start:ultra": "node --optimize-for-size --max-old-space-size=64 --expose-gc bot.js",
-    "check": "node --check bot.js && node --check posterGenerator.js && node --check clubs.js"
+    "check": "node --check bot.js && node --check wizard.js && node --check posterGenerator.js && node --check clubs.js && node --check test.js",
+    "test": "node --optimize-for-size --max-old-space-size=64 --expose-gc test.js"
   },
   "dependencies": {
     "@resvg/resvg-js": "^2.6.2",

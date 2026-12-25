@@ -102,13 +102,133 @@ function formatMinute(minute) {
   return raw.endsWith("'") ? raw : `${raw}'`;
 }
 
+const SUPPORTED_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/svg+xml',
+]);
+
+/**
+ * Inspects image magic bytes to determine real MIME type instead of trusting headers/extensions.
+ * Returns null if unknown/unsupported.
+ */
+function detectImageMime(buf) {
+  if (!buf || buf.length < 4) return null;
+  // PNG: 89 50 4E 47
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return 'image/png';
+  }
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  // GIF: GIF8
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) {
+    return 'image/gif';
+  }
+  // WebP: RIFF....WEBP
+  if (
+    buf.length >= 12 &&
+    buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 &&
+    buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  // SVG (UTF-8 text)
+  const head = buf.subarray(0, Math.min(buf.length, 256)).toString('utf8').trimStart();
+  if (head.startsWith('<svg') || (head.startsWith('<?xml') && head.includes('<svg'))) {
+    return 'image/svg+xml';
+  }
+  return null;
+}
+
+function validateAndEncodeImage(buf, fallbackMime) {
+  if (!buf || buf.length === 0) {
+    throw new Error('A imagem recebida está vazia.');
+  }
+  const detected = detectImageMime(buf);
+  if (detected === 'image/webp') {
+    throw new Error('Formato WebP não suportado diretamente pelo renderizador — envie PNG ou JPG.');
+  }
+  const mime = detected || fallbackMime || null;
+  if (!mime || !SUPPORTED_MIMES.has(mime)) {
+    throw new Error('Formato de imagem inválido ou não suportado — envie PNG, JPG ou GIF.');
+  }
+  return `data:${mime};base64,${buf.toString('base64')}`;
+}
+
+/**
+ * Rewrites Discord CDN attachment URLs to media.discordapp.net with format=jpeg
+ * so WebP/HEIC/large 4K PNGs arrive as compact JPEGs supported by @resvg/resvg-js.
+ */
+function buildDiscordJpegProxyUrl(imageUrl) {
+  try {
+    const u = new URL(imageUrl);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    if (u.hostname !== 'cdn.discordapp.com' && u.hostname !== 'media.discordapp.net') {
+      return null;
+    }
+    if (u.pathname.toLowerCase().endsWith('.svg')) return null;
+    u.hostname = 'media.discordapp.net';
+    u.searchParams.set('format', 'jpeg');
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
 function loadLocalImageAsDataUri(filePath) {
   const ext = path.extname(filePath).toLowerCase();
-  const mime = MIME_BY_EXT[ext] || 'application/octet-stream';
+  const fallbackMime = MIME_BY_EXT[ext] || null;
   let buf = fs.readFileSync(filePath);
-  const uri = `data:${mime};base64,${buf.toString('base64')}`;
-  buf = null;
-  return uri;
+  try {
+    return validateAndEncodeImage(buf, fallbackMime);
+  } finally {
+    buf = null;
+  }
+}
+
+async function downloadImageBuffer(url, timeoutMs, maxBytes) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) {
+      throw new Error(`Failed to fetch image (${res.status} ${res.statusText}).`);
+    }
+
+    const declaredLength = Number(res.headers.get('content-length') || 0);
+    if (declaredLength > maxBytes) {
+      throw new Error(`Image exceeds ${Math.round(maxBytes / (1024 * 1024))}MB limit.`);
+    }
+
+    const contentType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    const fallbackMime = contentType.startsWith('image/')
+      ? contentType
+      : MIME_BY_EXT[path.extname(new URL(url).pathname).toLowerCase()] || null;
+
+    if (!res.body) {
+      throw new Error('Image response body is empty.');
+    }
+
+    const chunks = [];
+    let totalBytes = 0;
+    for await (const chunk of res.body) {
+      totalBytes += chunk.byteLength;
+      if (totalBytes > maxBytes) {
+        controller.abort();
+        throw new Error(`Image exceeds ${Math.round(maxBytes / (1024 * 1024))}MB limit.`);
+      }
+      chunks.push(chunk);
+    }
+
+    const buf = Buffer.concat(chunks, totalBytes);
+    chunks.length = 0;
+    return { buf, fallbackMime };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function fetchImageAsDataUri(imageUrl, opts = {}) {
@@ -126,42 +246,23 @@ async function fetchImageAsDataUri(imageUrl, opts = {}) {
     return loadLocalImageAsDataUri(imageUrl);
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const proxyUrl = buildDiscordJpegProxyUrl(imageUrl);
+  if (proxyUrl) {
+    try {
+      let { buf, fallbackMime } = await downloadImageBuffer(proxyUrl, timeoutMs, maxBytes);
+      const uri = validateAndEncodeImage(buf, fallbackMime);
+      buf = null;
+      return uri;
+    } catch {
+      // Fall back to original URL if Discord media proxy fails or is unavailable
+    }
+  }
+
+  let { buf, fallbackMime } = await downloadImageBuffer(imageUrl, timeoutMs, maxBytes);
   try {
-    const res = await fetch(imageUrl, { signal: controller.signal });
-    if (!res.ok) {
-      throw new Error(`Failed to fetch image (${res.status} ${res.statusText}).`);
-    }
-
-    const declaredLength = Number(res.headers.get('content-length') || 0);
-    if (declaredLength > maxBytes) {
-      throw new Error(`Image exceeds ${Math.round(maxBytes / (1024 * 1024))}MB limit.`);
-    }
-
-    const contentType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-    const mime = contentType.startsWith('image/')
-      ? contentType
-      : MIME_BY_EXT[path.extname(new URL(imageUrl).pathname).toLowerCase()] || 'image/jpeg';
-
-    const chunks = [];
-    let totalBytes = 0;
-    for await (const chunk of res.body) {
-      totalBytes += chunk.byteLength;
-      if (totalBytes > maxBytes) {
-        controller.abort();
-        throw new Error(`Image exceeds ${Math.round(maxBytes / (1024 * 1024))}MB limit.`);
-      }
-      chunks.push(chunk);
-    }
-
-    let buf = Buffer.concat(chunks, totalBytes);
-    chunks.length = 0;
-    const uri = `data:${mime};base64,${buf.toString('base64')}`;
-    buf = null;
-    return uri;
+    return validateAndEncodeImage(buf, fallbackMime);
   } finally {
-    clearTimeout(timer);
+    buf = null;
   }
 }
 
@@ -444,6 +545,9 @@ module.exports = {
   buildScorersSvgRows,
   loadLocalImageAsDataUri,
   fetchImageAsDataUri,
+  detectImageMime,
+  validateAndEncodeImage,
+  buildDiscordJpegProxyUrl,
   escapeXml,
   formatMinute,
 };
