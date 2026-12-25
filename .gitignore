@@ -3,5 +3,6 @@ node_modules
 .env.*
 !.env.example
 out/
+sessions.json
 *.log
 .DS_Store

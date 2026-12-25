@@ -58,10 +58,37 @@ const E = Object.freeze(
 
 const LEAGUES = ['Premier League', 'La Liga', 'Serie A TIM', 'Ligue 1'];
 
-// Sessões leves em memória (somente texto/URLs, TTL 15 min, máx. 25 simultâneas)
-const SESSION_TTL_MS = 15 * 60 * 1000;
-const MAX_SESSIONS = 25;
+// Sessões leves persistidas em disco (somente texto/URLs, TTL 60 min, máx. 40 simultâneas)
+const SESSIONS_FILE = path.join(__dirname, 'sessions.json');
+const SESSION_TTL_MS = 60 * 60 * 1000;
+const MAX_SESSIONS = 40;
 const sessions = new Map();
+
+function loadSessions() {
+  try {
+    if (!fs.existsSync(SESSIONS_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    const now = Date.now();
+    for (const [id, s] of Object.entries(raw || {})) {
+      if (s && now - s.createdAt <= SESSION_TTL_MS) {
+        sessions.set(id, s);
+      }
+    }
+  } catch {
+    // Se corrompido, inicia limpo
+  }
+}
+
+function saveSessions() {
+  try {
+    const obj = Object.fromEntries(sessions.entries());
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(obj));
+  } catch {
+    // Ignora falha pontual de disco para não derrubar interação
+  }
+}
+
+loadSessions();
 
 function createSession(userId, photoUrl) {
   cleanupSessions();
@@ -88,6 +115,7 @@ function createSession(userId, photoUrl) {
     createdAt: Date.now(),
   };
   sessions.set(id, session);
+  saveSessions();
   return session;
 }
 
@@ -96,6 +124,7 @@ function getSession(id, userId) {
   if (!s) return null;
   if (Date.now() - s.createdAt > SESSION_TTL_MS) {
     sessions.delete(id);
+    saveSessions();
     return null;
   }
   if (s.userId !== userId) return null;
@@ -105,12 +134,17 @@ function getSession(id, userId) {
 
 function cleanupSessions() {
   const now = Date.now();
+  let changed = false;
   for (const [id, s] of sessions.entries()) {
-    if (now - s.createdAt > SESSION_TTL_MS) sessions.delete(id);
+    if (now - s.createdAt > SESSION_TTL_MS) {
+      sessions.delete(id);
+      changed = true;
+    }
   }
+  if (changed) saveSessions();
 }
 
-setInterval(cleanupSessions, 5 * 60 * 1000).unref();
+setInterval(cleanupSessions, 10 * 60 * 1000).unref();
 
 function normalizeText(value) {
   return String(value ?? '')
@@ -698,6 +732,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       } else if (action === 'teamB') {
         session.teamBCode = value;
       }
+      saveSessions();
 
       await interaction.update({
         components: buildStep1View(session),
@@ -796,6 +831,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         });
 
         sessions.delete(session.id);
+        saveSessions();
         await interaction.editReply({
           components: [
             new ContainerBuilder()
@@ -847,6 +883,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       session.rawGoalsB = interaction.fields.getTextInputValue('goals_b').trim();
       session.season = interaction.fields.getTextInputValue('season').trim() || DEFAULT_SEASON;
       session.matchweek = interaction.fields.getTextInputValue('matchweek').trim() || DEFAULT_MATCHWEEK;
+      saveSessions();
 
       await interaction.update({
         components: buildStep2View(session),
