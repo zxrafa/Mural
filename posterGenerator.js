@@ -1,0 +1,469 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+// Lazy-loaded native Resvg binding so idle bot startup uses minimal RAM.
+let ResvgClass = null;
+function getResvg() {
+  if (!ResvgClass) {
+    ({ Resvg: ResvgClass } = require('@resvg/resvg-js'));
+  }
+  return ResvgClass;
+}
+
+const TEMPLATES_DIR = path.join(__dirname, 'templates');
+const DEFAULT_FONTS_DIR = path.join(__dirname, 'fonts');
+const DEFAULT_FONT_FILES = [
+  'BarlowCondensed-ExtraBold.ttf',
+  'Inter-SemiBold.ttf',
+  'Inter-Bold.ttf',
+].map((file) => path.join(DEFAULT_FONTS_DIR, file));
+
+const MIME_BY_EXT = Object.freeze({
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.gif': 'image/gif',
+});
+
+// Preset styling for both editorial league templates.
+const THEME_CONFIG = Object.freeze({
+  utsd: Object.freeze({
+    templateFile: path.join(TEMPLATES_DIR, 'utsd.svg'),
+    logoPlaceholder: '{{UTSD_LOGO_URI}}',
+    defaultSeason: 'TEMPORADA 8',
+    minuteColor: '#FBE090',
+    minuteWeight: 600,
+    teamNameAnchorA: { x: 558, y: 827 },
+    teamNameAnchorB: { x: 1042, y: 827 },
+    teamNameCenterY: 806,
+    teamNameAvailWidth: 248,
+    scoreExtraOffsetStep: 58,
+    scorerFirstY: [1022, 1004, 1000, 996, 988, 982],
+    scorerStep: [0, 50, 50, 44, 36, 31],
+    scorerSafeTop: 978,
+    scorerSafeBottom: 1144,
+    minuteBaseWidth: 38,
+  }),
+  prf: Object.freeze({
+    templateFile: path.join(TEMPLATES_DIR, 'prf.svg'),
+    logoPlaceholder: '{{PRF_LOGO_URI}}',
+    defaultSeason: 'TEMPORADA 1',
+    minuteColor: '#C8FF00',
+    minuteWeight: 700,
+    teamNameAnchorA: { x: 549, y: 855 },
+    teamNameAnchorB: { x: 1051, y: 855 },
+    teamNameCenterY: 835,
+    teamNameAvailWidth: 232,
+    scoreExtraOffsetStep: 52,
+    scorerFirstY: [1030, 1012, 1009, 1002, 994, 988],
+    scorerStep: [0, 48, 48, 42, 36, 30],
+    scorerSafeTop: 984,
+    scorerSafeBottom: 1146,
+    minuteBaseWidth: 36,
+  }),
+});
+
+// Strict single-concurrency render queue prevents parallel native Resvg spikes (OOM protection).
+let renderChain = Promise.resolve();
+function runSerialized(task) {
+  const next = renderChain.then(task, task);
+  renderChain = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
+function maybeHintGc() {
+  if (typeof global.gc === 'function') {
+    global.gc();
+  }
+}
+
+/**
+ * Escapes untrusted strings so they are safe to interpolate into SVG/XML text & attributes.
+ */
+function escapeXml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+/**
+ * Normalizes a goal minute or list of minutes (e.g., 18 -> "18'", "90+3" -> "90+3'",
+ * [9, 58] -> "9', 58'").
+ */
+function formatMinute(minute) {
+  if (Array.isArray(minute)) {
+    return minute
+      .map((m) => formatMinute(m))
+      .filter(Boolean)
+      .join(', ');
+  }
+  const raw = String(minute ?? '').trim();
+  if (!raw) return '';
+  if (raw.includes(',')) {
+    return raw
+      .split(',')
+      .map((part) => formatMinute(part))
+      .filter(Boolean)
+      .join(', ');
+  }
+  return raw.endsWith("'") ? raw : `${raw}'`;
+}
+
+function loadLocalImageAsDataUri(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  const mime = MIME_BY_EXT[ext] || 'application/octet-stream';
+  let buf = fs.readFileSync(filePath);
+  const uri = `data:${mime};base64,${buf.toString('base64')}`;
+  buf = null;
+  return uri;
+}
+
+async function fetchImageAsDataUri(imageUrl, opts = {}) {
+  const timeoutMs = opts.timeoutMs ?? 12_000;
+  const maxMb = Number(process.env.MAX_BG_IMAGE_MB) || 8;
+  const maxBytes = opts.maxBytes ?? maxMb * 1024 * 1024;
+
+  if (!imageUrl) {
+    throw new Error('Background image URL/path is required.');
+  }
+  if (imageUrl.startsWith('data:')) {
+    return imageUrl;
+  }
+  if (!/^https?:\/\//i.test(imageUrl)) {
+    return loadLocalImageAsDataUri(imageUrl);
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(imageUrl, { signal: controller.signal });
+    if (!res.ok) {
+      throw new Error(`Failed to fetch image (${res.status} ${res.statusText}).`);
+    }
+
+    const declaredLength = Number(res.headers.get('content-length') || 0);
+    if (declaredLength > maxBytes) {
+      throw new Error(`Image exceeds ${Math.round(maxBytes / (1024 * 1024))}MB limit.`);
+    }
+
+    const contentType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    const mime = contentType.startsWith('image/')
+      ? contentType
+      : MIME_BY_EXT[path.extname(new URL(imageUrl).pathname).toLowerCase()] || 'image/jpeg';
+
+    const chunks = [];
+    let totalBytes = 0;
+    for await (const chunk of res.body) {
+      totalBytes += chunk.byteLength;
+      if (totalBytes > maxBytes) {
+        controller.abort();
+        throw new Error(`Image exceeds ${Math.round(maxBytes / (1024 * 1024))}MB limit.`);
+      }
+      chunks.push(chunk);
+    }
+
+    let buf = Buffer.concat(chunks, totalBytes);
+    chunks.length = 0;
+    const uri = `data:${mime};base64,${buf.toString('base64')}`;
+    buf = null;
+    return uri;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function getScorerLayout(maxRows, cfg) {
+  if (maxRows <= 0) return null;
+  if (maxRows <= 6) {
+    const fontSizes = [25, 25, 25, 23, 21, 19];
+    const ballSizes = [26, 26, 26, 24, 22, 20];
+    const spinePads = [20, 18, 18, 16, 14, 12];
+    const idx = maxRows - 1;
+    return {
+      firstY: cfg.scorerFirstY[idx],
+      step: cfg.scorerStep[idx],
+      fontSize: fontSizes[idx],
+      ballSize: ballSizes[idx],
+      spinePad: spinePads[idx],
+    };
+  }
+
+  const step = (cfg.scorerSafeBottom - cfg.scorerSafeTop) / (maxRows - 1);
+  const fontSize = Math.max(12, Math.min(18, Math.round(step * 0.66)));
+  const ballSize = Math.max(13, Math.min(19, fontSize + 1));
+  const spinePad = Math.max(8, Math.round(ballSize * 0.55));
+  return { firstY: cfg.scorerSafeTop, step, fontSize, ballSize, spinePad };
+}
+
+function getMinuteColumnWidth(scorers, fontSize, baseWidthAt25) {
+  let maxChars = 3;
+  for (const s of scorers) {
+    const len = formatMinute(s.minute).length;
+    if (len > maxChars) maxChars = len;
+  }
+  const baseWidth = fontSize * (baseWidthAt25 / 25);
+  if (maxChars <= 3) return baseWidth;
+  return baseWidth + (maxChars - 3) * (fontSize * 0.62);
+}
+
+function buildScorersSvgRows(scorersA = [], scorersB = [], theme = 'utsd') {
+  const cfg = THEME_CONFIG[theme] || THEME_CONFIG.utsd;
+  const maxRows = Math.max(scorersA.length, scorersB.length);
+  const layout = getScorerLayout(maxRows, cfg);
+  if (!layout) return '';
+
+  const { firstY, step, fontSize, ballSize, spinePad } = layout;
+  const lastY = firstY + (maxRows - 1) * step;
+  const spineY1 = Math.round(firstY - spinePad);
+  const spineY2 = Math.round(lastY + spinePad);
+
+  const spineToBallGap = 43;
+  const ballToMinuteGap = 17;
+  const minuteToNameGap = 28;
+
+  const leftBallX = 800 - spineToBallGap - ballSize;
+  const leftMinX = leftBallX - ballToMinuteGap;
+  const leftMinColW = getMinuteColumnWidth(scorersA, fontSize, cfg.minuteBaseWidth);
+  const leftNameX = leftMinX - leftMinColW - minuteToNameGap;
+
+  const rightBallX = 800 + spineToBallGap;
+  const rightMinX = rightBallX + ballSize + ballToMinuteGap;
+  const rightMinColW = getMinuteColumnWidth(scorersB, fontSize, cfg.minuteBaseWidth);
+  const rightNameX = rightMinX + rightMinColW + minuteToNameGap;
+
+  const textBaselineOffset = fontSize * 0.36;
+  const maxLeftNameWidth = leftNameX - 64;
+  const maxRightNameWidth = 1536 - rightNameX;
+
+  const parts = [
+    `<line id="scorers-spine" x1="800.5" y1="${spineY1}" x2="800.5" y2="${spineY2}" stroke="#FFFFFF" stroke-opacity="0.20" stroke-width="1" />`,
+  ];
+
+  for (let i = 0; i < maxRows; i += 1) {
+    const cy = firstY + i * step;
+    const textY = (cy + textBaselineOffset).toFixed(1);
+    const ballY = (cy - ballSize / 2).toFixed(1);
+
+    const a = scorersA[i];
+    if (a) {
+      const rawName = String(a.name ?? '').trim();
+      const name = escapeXml(rawName.toUpperCase());
+      const min = escapeXml(formatMinute(a.minute));
+      const approxWidth = rawName.length * fontSize * 0.62;
+      const rowFontSize =
+        approxWidth > maxLeftNameWidth
+          ? Math.max(12, Math.floor((maxLeftNameWidth / approxWidth) * fontSize))
+          : fontSize;
+
+      parts.push(
+        `<g class="scorer-row-left">`,
+        `  <text x="${leftNameX.toFixed(1)}" y="${textY}" text-anchor="end" font-family="Inter" font-weight="600" font-size="${rowFontSize}" letter-spacing="0.4" fill="#FFFFFF">${name}</text>`,
+        `  <text x="${leftMinX.toFixed(1)}" y="${textY}" text-anchor="end" font-family="Inter" font-weight="${cfg.minuteWeight}" font-size="${fontSize}" fill="${cfg.minuteColor}">${min}</text>`,
+        `  <use href="#ball-icon" xlink:href="#ball-icon" x="${leftBallX.toFixed(1)}" y="${ballY}" width="${ballSize}" height="${ballSize}" />`,
+        `</g>`
+      );
+    }
+
+    const b = scorersB[i];
+    if (b) {
+      const rawName = String(b.name ?? '').trim();
+      const name = escapeXml(rawName.toUpperCase());
+      const min = escapeXml(formatMinute(b.minute));
+      const approxWidth = rawName.length * fontSize * 0.62;
+      const rowFontSize =
+        approxWidth > maxRightNameWidth
+          ? Math.max(12, Math.floor((maxRightNameWidth / approxWidth) * fontSize))
+          : fontSize;
+
+      parts.push(
+        `<g class="scorer-row-right">`,
+        `  <use href="#ball-icon" xlink:href="#ball-icon" x="${rightBallX.toFixed(1)}" y="${ballY}" width="${ballSize}" height="${ballSize}" />`,
+        `  <text x="${rightMinX.toFixed(1)}" y="${textY}" text-anchor="start" font-family="Inter" font-weight="${cfg.minuteWeight}" font-size="${fontSize}" fill="${cfg.minuteColor}">${min}</text>`,
+        `  <text x="${rightNameX.toFixed(1)}" y="${textY}" text-anchor="start" font-family="Inter" font-weight="600" font-size="${rowFontSize}" letter-spacing="0.4" fill="#FFFFFF">${name}</text>`,
+        `</g>`
+      );
+    }
+  }
+
+  return parts.join('\n    ');
+}
+
+function estimateBarlowNameWidth(text) {
+  let width = 0;
+  for (const ch of text) {
+    if (ch === ' ') width += 14;
+    else if ('IJ1'.includes(ch)) width += 18;
+    else if ('FLTEZ'.includes(ch)) width += 24;
+    else if ('MW'.includes(ch)) width += 36;
+    else if ('OQGDURNBH'.includes(ch)) width += 29;
+    else width += 26.5;
+    width += 1.4;
+  }
+  return Math.max(0, width - 1.4);
+}
+
+function computeTeamNameMetrics(teamName, score, cfg) {
+  const name = String(teamName ?? '').trim().toUpperCase();
+  const digits = String(score ?? 0).trim().length;
+  const scoreExtraOffset = Math.max(0, digits - 1) * cfg.scoreExtraOffsetStep;
+  const availWidth = Math.max(140, cfg.teamNameAvailWidth - scoreExtraOffset);
+  const estWidth = estimateBarlowNameWidth(name);
+  const fontSize = estWidth > availWidth ? Math.max(30, Math.floor((availWidth / estWidth) * 58)) : 58;
+  const yOffset = cfg.teamNameCenterY + fontSize * 0.36;
+  return {
+    name,
+    fontSize,
+    scoreExtraOffset,
+    y: Number(yOffset.toFixed(1)),
+  };
+}
+
+// Only cache the tiny ~11KB SVG template strings (never cache base64 images).
+const templateCache = new Map();
+function getTemplate(templateFile) {
+  if (!templateCache.has(templateFile)) {
+    templateCache.set(templateFile, fs.readFileSync(templateFile, 'utf8'));
+  }
+  return templateCache.get(templateFile);
+}
+
+async function buildFullTimeSvg(options) {
+  const theme = options.theme === 'prf' ? 'prf' : 'utsd';
+  const cfg = THEME_CONFIG[theme];
+
+  const {
+    teamA,
+    teamB,
+    scoreA,
+    scoreB,
+    scorersA = [],
+    scorersB = [],
+    season = cfg.defaultSeason,
+    matchweek = 'RODADA 1',
+    statusLabel = 'FIM DE JOGO',
+    bgImageUrl,
+    leagueLogoPath,
+  } = options;
+
+  // Fetch/read sequentially to avoid holding multiple large buffers simultaneously.
+  let bgDataUri = await fetchImageAsDataUri(bgImageUrl);
+  let teamALogoUri = await fetchImageAsDataUri(teamA.logoPath);
+  let teamBLogoUri = await fetchImageAsDataUri(teamB.logoPath);
+  let leagueLogoUri = await fetchImageAsDataUri(leagueLogoPath);
+
+  const metricsA = computeTeamNameMetrics(teamA.name, scoreA, cfg);
+  const metricsB = computeTeamNameMetrics(teamB.name, scoreB, cfg);
+
+  let svg = getTemplate(cfg.templateFile);
+
+  if (metricsA.fontSize !== 58 || metricsA.scoreExtraOffset > 0) {
+    const { x, y } = cfg.teamNameAnchorA;
+    svg = svg.replace(
+      new RegExp(`(<text id="team-a-name"[\\s\\S]*?)x="${x}" y="${y}"([\\s\\S]*?)font-size="58"`),
+      `$1x="${x - metricsA.scoreExtraOffset}" y="${metricsA.y}"$2font-size="${metricsA.fontSize}"`
+    );
+  }
+  if (metricsB.fontSize !== 58 || metricsB.scoreExtraOffset > 0) {
+    const { x, y } = cfg.teamNameAnchorB;
+    svg = svg.replace(
+      new RegExp(`(<text id="team-b-name"[\\s\\S]*?)x="${x}" y="${y}"([\\s\\S]*?)font-size="58"`),
+      `$1x="${x + metricsB.scoreExtraOffset}" y="${metricsB.y}"$2font-size="${metricsB.fontSize}"`
+    );
+  }
+
+  const replacements = {
+    '{{BG_IMAGE_URI}}': escapeXml(bgDataUri),
+    [cfg.logoPlaceholder]: escapeXml(leagueLogoUri),
+    '{{SEASON}}': escapeXml(String(season).trim().toUpperCase()),
+    '{{MATCHWEEK}}': escapeXml(String(matchweek).trim().toUpperCase()),
+    '{{STATUS_LABEL}}': escapeXml(String(statusLabel).trim().toUpperCase()),
+    '{{TEAM_A_LOGO_URI}}': escapeXml(teamALogoUri),
+    '{{TEAM_A_NAME}}': escapeXml(metricsA.name),
+    '{{SCORE_A}}': escapeXml(scoreA),
+    '{{SCORE_B}}': escapeXml(scoreB),
+    '{{TEAM_B_NAME}}': escapeXml(metricsB.name),
+    '{{TEAM_B_LOGO_URI}}': escapeXml(teamBLogoUri),
+    '{{SCORERS_SVG_ROWS}}': buildScorersSvgRows(scorersA, scorersB, theme),
+  };
+
+  bgDataUri = null;
+  teamALogoUri = null;
+  teamBLogoUri = null;
+  leagueLogoUri = null;
+
+  for (const [token, value] of Object.entries(replacements)) {
+    svg = svg.replaceAll(token, () => value);
+  }
+
+  return svg;
+}
+
+/**
+ * Generates a crisp 1600x1200 PNG Buffer and/or standalone SVG string using a
+ * single-concurrency queue so peak RAM stays flat even on tiny containers.
+ */
+async function renderPoster(options, formato = 'png') {
+  return runSerialized(async () => {
+    let svg = null;
+    let resvg = null;
+    let rendered = null;
+    try {
+      svg = await buildFullTimeSvg(options);
+      const result = { pngBuffer: null, svgMarkup: null };
+
+      if (formato === 'svg' || formato === 'ambos') {
+        result.svgMarkup = svg;
+      }
+
+      if (formato === 'png' || formato === 'ambos') {
+        const Resvg = getResvg();
+        const fontFiles = options.fontFiles || DEFAULT_FONT_FILES;
+        resvg = new Resvg(svg, {
+          fitTo: { mode: 'width', value: 1600 },
+          font: {
+            fontFiles,
+            loadSystemFonts: false, // Never index OS fonts (saves huge RAM)
+            defaultFontFamily: 'Inter',
+          },
+          imageRendering: 0,
+          textRendering: 1,
+        });
+        rendered = resvg.render();
+        result.pngBuffer = rendered.asPng();
+      }
+
+      return result;
+    } finally {
+      svg = null;
+      rendered = null;
+      resvg = null;
+      maybeHintGc();
+    }
+  });
+}
+
+async function generateFullTimePoster(options) {
+  const { pngBuffer } = await renderPoster(options, 'png');
+  return pngBuffer;
+}
+
+module.exports = {
+  renderPoster,
+  generateFullTimePoster,
+  buildFullTimeSvg,
+  buildScorersSvgRows,
+  loadLocalImageAsDataUri,
+  fetchImageAsDataUri,
+  escapeXml,
+  formatMinute,
+};

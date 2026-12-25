@@ -1,0 +1,259 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     xmlns:xlink="http://www.w3.org/1999/xlink"
+     viewBox="0 0 1600 1200"
+     width="1600"
+     height="1200">
+  <defs>
+    <!-- Top masthead legibility vignette (keeps natural photo colors completely intact) -->
+    <linearGradient id="top-vignette" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#06070A" stop-opacity="0.72" />
+      <stop offset="18%" stop-color="#06070A" stop-opacity="0.34" />
+      <stop offset="34%" stop-color="#06070A" stop-opacity="0" />
+    </linearGradient>
+
+    <!-- Smooth velvety obsidian (#06070A) bottom gradient scrim rising across lower ~38% -->
+    <linearGradient id="bottom-scrim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#06070A" stop-opacity="0" />
+      <stop offset="48%" stop-color="#06070A" stop-opacity="0" />
+      <stop offset="58%" stop-color="#06070A" stop-opacity="0.28" />
+      <stop offset="65%" stop-color="#06070A" stop-opacity="0.74" />
+      <stop offset="71%" stop-color="#06070A" stop-opacity="0.94" />
+      <stop offset="76%" stop-color="#06070A" stop-opacity="1" />
+      <stop offset="100%" stop-color="#06070A" stop-opacity="1" />
+    </linearGradient>
+
+    <!-- Subtle Electric Volt Lime (#C8FF00) ambient edge glows on far-left & far-right -->
+    <radialGradient id="volt-glow-left"
+                    gradientUnits="userSpaceOnUse"
+                    cx="0" cy="610" r="360"
+                    fx="0" fy="610">
+      <stop offset="0%" stop-color="#C8FF00" stop-opacity="0.28" />
+      <stop offset="38%" stop-color="#C8FF00" stop-opacity="0.12" />
+      <stop offset="72%" stop-color="#C8FF00" stop-opacity="0.03" />
+      <stop offset="100%" stop-color="#C8FF00" stop-opacity="0" />
+    </radialGradient>
+
+    <radialGradient id="volt-glow-right"
+                    gradientUnits="userSpaceOnUse"
+                    cx="1600" cy="610" r="360"
+                    fx="1600" fy="610">
+      <stop offset="0%" stop-color="#C8FF00" stop-opacity="0.28" />
+      <stop offset="38%" stop-color="#C8FF00" stop-opacity="0.12" />
+      <stop offset="72%" stop-color="#C8FF00" stop-opacity="0.03" />
+      <stop offset="100%" stop-color="#C8FF00" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Clip regions for crisp diagonal athletic speed lines inside the 28px frame bottom corners -->
+    <clipPath id="speed-lines-left-clip">
+      <rect x="29" y="900" width="420" height="271" />
+    </clipPath>
+    <clipPath id="speed-lines-right-clip">
+      <rect x="1151" y="900" width="420" height="271" />
+    </clipPath>
+
+    <!-- Smooth inward fade matching reference corner lines opacity -->
+    <linearGradient id="lines-fade-left" x1="29" y1="0" x2="395" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.20" />
+      <stop offset="48%" stop-color="#FFFFFF" stop-opacity="0.10" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="lines-fade-right" x1="1571" y1="0" x2="1205" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.20" />
+      <stop offset="48%" stop-color="#FFFFFF" stop-opacity="0.10" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+
+    <!-- Subtle editorial drop shadow for free-floating score & crests -->
+    <filter id="score-shadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="6" stdDeviation="12" flood-color="#000000" flood-opacity="0.48" />
+    </filter>
+
+    <!-- Transparent cutout mask for crisp editorial white vector soccer ball -->
+    <mask id="ball-cutout">
+      <rect x="0" y="0" width="24" height="24" fill="#FFFFFF" />
+      <polygon points="12,1.2 14.9,3.5 14.0,6.6 10.0,6.6 9.1,3.5" fill="#000000" />
+      <polygon points="22.1,8.7 21.0,12.2 17.8,12.5 16.5,8.7 19.2,6.4" fill="#000000" />
+      <polygon points="18.3,20.5 14.6,20.5 13.6,17.4 16.8,15.0 19.6,17.0" fill="#000000" />
+      <polygon points="5.7,20.5 4.4,17.0 7.2,15.0 10.4,17.4 9.4,20.5" fill="#000000" />
+      <polygon points="1.9,8.7 4.8,6.4 7.5,8.7 6.2,12.5 3.0,12.2" fill="#000000" />
+    </mask>
+
+    <!-- Reusable inline vector soccer ball icon -->
+    <symbol id="ball-icon" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="10.8" fill="#FFFFFF" mask="url(#ball-cutout)" />
+    </symbol>
+  </defs>
+
+  <!-- 1. FULL-COLOR BACKGROUND PHOTO (natural colors — zero grayscale filter) -->
+  <rect x="0" y="0" width="1600" height="1200" fill="#06070A" />
+  <image id="bg-photo"
+         x="0" y="0"
+         width="1600" height="1200"
+         preserveAspectRatio="xMidYMid slice"
+         href="{{BG_IMAGE_URI}}" />
+
+  <!-- Subtle dark dimming + top vignette -->
+  <rect x="0" y="0" width="1600" height="1200" fill="#06070A" fill-opacity="0.24" />
+  <rect x="0" y="0" width="1600" height="1200" fill="url(#top-vignette)" />
+
+  <!-- Smooth velvety obsidian (#06070A) bottom scrim -->
+  <rect x="0" y="0" width="1600" height="1200" fill="url(#bottom-scrim)" />
+
+  <!-- Subtle Electric Volt Lime (#C8FF00) ambient edge glows -->
+  <rect x="0" y="0" width="1600" height="1200" fill="url(#volt-glow-left)" />
+  <rect x="0" y="0" width="1600" height="1200" fill="url(#volt-glow-right)" />
+
+  <!-- 10 crisp diagonal athletic speed lines clipped inside bottom corners of the 28px frame -->
+  <g clip-path="url(#speed-lines-left-clip)" stroke="url(#lines-fade-left)" stroke-width="2" fill="none">
+    <line x1="20" y1="922" x2="395" y2="1018" />
+    <line x1="20" y1="948" x2="395" y2="1044" />
+    <line x1="20" y1="974" x2="395" y2="1070" />
+    <line x1="20" y1="1000" x2="395" y2="1096" />
+    <line x1="20" y1="1026" x2="395" y2="1122" />
+    <line x1="20" y1="1052" x2="395" y2="1148" />
+    <line x1="20" y1="1078" x2="395" y2="1174" />
+    <line x1="20" y1="1104" x2="395" y2="1200" />
+    <line x1="20" y1="1130" x2="395" y2="1226" />
+    <line x1="20" y1="1156" x2="395" y2="1252" />
+  </g>
+  <g clip-path="url(#speed-lines-right-clip)" stroke="url(#lines-fade-right)" stroke-width="2" fill="none">
+    <line x1="1205" y1="1018" x2="1580" y2="922" />
+    <line x1="1205" y1="1044" x2="1580" y2="948" />
+    <line x1="1205" y1="1070" x2="1580" y2="974" />
+    <line x1="1205" y1="1096" x2="1580" y2="1000" />
+    <line x1="1205" y1="1122" x2="1580" y2="1026" />
+    <line x1="1205" y1="1148" x2="1580" y2="1052" />
+    <line x1="1205" y1="1174" x2="1580" y2="1078" />
+    <line x1="1205" y1="1200" x2="1580" y2="1104" />
+    <line x1="1205" y1="1226" x2="1580" y2="1130" />
+    <line x1="1205" y1="1252" x2="1580" y2="1156" />
+  </g>
+
+  <!-- 2. TOP MASTHEAD -->
+  <g id="masthead">
+    <!-- Top-Left: Transparent white PRF circular monogram + crisp 7px slanted #C8FF00 parallelogram bar -->
+    <image id="prf-logo"
+           x="99" y="99"
+           width="102" height="102"
+           preserveAspectRatio="xMidYMid meet"
+           href="{{PRF_LOGO_URI}}" />
+
+    <!-- Flat-capped bold diagonal lime bar matching reference thickness & angle -->
+    <polygon id="masthead-accent"
+             points="246.5,100 253.5,100 229,200 222,200"
+             fill="#C8FF00" />
+
+    <text x="279" y="152"
+          font-family="Barlow Condensed"
+          font-weight="800"
+          font-size="52"
+          letter-spacing="1.4"
+          fill="#FFFFFF">PRF</text>
+
+    <text x="279" y="185"
+          font-family="Inter"
+          font-weight="600"
+          font-size="22"
+          letter-spacing="2.8"
+          fill="#CBD5E1"
+          fill-opacity="0.90">{{SEASON}}  •  {{MATCHWEEK}}</text>
+
+    <!-- Top-Right: Slanted parallelogram badge (exact reference slope) with jet-black (#06070A) text -->
+    <g id="status-badge">
+      <polygon points="1185,111 1500,111 1481,188 1166,188" fill="#C8FF00" />
+      <text x="1333" y="167"
+            text-anchor="middle"
+            font-family="Barlow Condensed"
+            font-weight="800"
+            font-size="52"
+            letter-spacing="1.8"
+            fill="#06070A">{{STATUS_LABEL}}</text>
+    </g>
+  </g>
+
+  <!-- 3. MONUMENTAL FREE-FLOATING SCORELINE -->
+  <g id="scoreboard">
+    <!-- Left Team (Logo + right-aligned Name) -->
+    <image id="team-a-logo"
+           x="156" y="766"
+           width="138" height="138"
+           preserveAspectRatio="xMidYMid meet"
+           filter="url(#score-shadow)"
+           href="{{TEAM_A_LOGO_URI}}" />
+
+    <text id="team-a-name"
+          x="549" y="855"
+          text-anchor="end"
+          font-family="Barlow Condensed"
+          font-weight="800"
+          font-size="58"
+          letter-spacing="1.4"
+          fill="#FFFFFF">{{TEAM_A_NAME}}</text>
+
+    <!-- Massive centered SCORE_A × SCORE_B -->
+    <text id="score-a"
+          x="708" y="910"
+          text-anchor="end"
+          font-family="Barlow Condensed"
+          font-weight="800"
+          font-size="216"
+          fill="#FFFFFF"
+          filter="url(#score-shadow)">{{SCORE_A}}</text>
+
+    <!-- Crisp geometric Electric Volt × centered strictly at (800, 836) -->
+    <g id="score-divider-x"
+       transform="translate(800, 836)"
+       stroke="#C8FF00"
+       stroke-width="7.5"
+       stroke-linecap="square">
+      <line x1="-24" y1="-24" x2="24" y2="24" />
+      <line x1="24" y1="-24" x2="-24" y2="24" />
+    </g>
+
+    <text id="score-b"
+          x="892" y="910"
+          text-anchor="start"
+          font-family="Barlow Condensed"
+          font-weight="800"
+          font-size="216"
+          fill="#FFFFFF"
+          filter="url(#score-shadow)">{{SCORE_B}}</text>
+
+    <!-- Right Team (left-aligned Name + Logo) -->
+    <text id="team-b-name"
+          x="1051" y="855"
+          text-anchor="start"
+          font-family="Barlow Condensed"
+          font-weight="800"
+          font-size="58"
+          letter-spacing="1.4"
+          fill="#FFFFFF">{{TEAM_B_NAME}}</text>
+
+    <image id="team-b-logo"
+           x="1306" y="766"
+           width="138" height="138"
+           preserveAspectRatio="xMidYMid meet"
+           filter="url(#score-shadow)"
+           href="{{TEAM_B_LOGO_URI}}" />
+
+    <!-- Centered slanted split bar (exact reference polygons & sharp diagonal seam) -->
+    <g id="split-accent-bar">
+      <polygon points="599,944 798,944 791,960 592,960" fill="#C8FF00" />
+      <polygon points="809,944 1006,944 999,960 802,960" fill="#FFFFFF" />
+    </g>
+  </g>
+
+  <!-- 4. DYNAMIC STACKED GOALSCORERS (central spine alignment — 0 to 6+ goals) -->
+  <g id="goalscorers">
+    {{SCORERS_SVG_ROWS}}
+  </g>
+
+  <!-- 5. CRISP 1PX INNER EDITORIAL BORDER FRAME (inset 28px, white 22% opacity) -->
+  <rect id="inner-frame"
+        x="28.5" y="28.5"
+        width="1543" height="1143"
+        fill="none"
+        stroke="#FFFFFF"
+        stroke-opacity="0.22"
+        stroke-width="1" />
+</svg>

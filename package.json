@@ -1,0 +1,20 @@
+{
+  "name": "utsd-prf-bot",
+  "version": "1.0.0",
+  "description": "Low-RAM Discord bot for generating 1600x1200 Full Time football posters (UTSD & PRF) as PNG/SVG",
+  "main": "bot.js",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node --optimize-for-size --max-old-space-size=96 --expose-gc bot.js",
+    "start:ultra": "node --optimize-for-size --max-old-space-size=64 --expose-gc bot.js",
+    "check": "node --check bot.js && node --check posterGenerator.js && node --check clubs.js"
+  },
+  "dependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "discord.js": "^14.28.1",
+    "dotenv": "^18.0.10"
+  }
+}
