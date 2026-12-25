@@ -7,7 +7,7 @@ Bot Discord leve e otimizado para baixo consumo de RAM que cria placares esporti
 - **Pêssego suave (ícones secundários):** `#F8D0C8`
 - **Slate escuro (trilha vazia da barra):** `#252F3A`
 - **Marfim:** `#F8F0F0`
-- **50 Application Emojis** registrados no próprio app ([emojis.json](emojis.json)): 6 segmentos da barra de progresso + 12 ícones do **Iconify** + 32 escudos oficiais (`club_*`).
+- **51 Application Emojis** registrados no próprio app ([emojis.json](emojis.json)): 6 segmentos da barra de progresso + 13 ícones do **Iconify** + 32 escudos oficiais (`club_*`).
 
 ## Comandos (simples e sem duplicar)
 - **`/placar foto:`** — assistente privado em **4 etapas** com **recuperação stateless** (nunca expira ao reiniciar):

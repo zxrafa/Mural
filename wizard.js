@@ -248,10 +248,16 @@ function collectMessageData(components, out = { thumbnails: [], texts: [] }) {
 }
 
 function parseScorerBlockLines(blockText) {
-  const lines = String(blockText ?? '').split('\n').slice(1); // pula linha **NomeTime**
+  const lines = String(blockText ?? '').split('\n').slice(1); // pula linha com nome do time
   const recovered = [];
   for (const line of lines) {
-    if (!line.includes('**') || line.includes('nenhum gol registrado')) continue;
+    if (
+      !line.includes('**') ||
+      line.includes('Nenhum gol informado') ||
+      line.includes('nenhum gol registrado')
+    ) {
+      continue;
+    }
     const m = line.match(/\*\*(.+?)\*\*\s*`([^`]*)`/);
     if (!m) continue;
     const name = m[1].trim();
@@ -295,13 +301,19 @@ function recoverSessionFromMessage(parsed, userId, message, defaults = {}) {
       if (mw) matchweek = mw;
     }
 
-    // Extrai artilheiros do bloco de texto da Etapa 3 (**TimeA**\n...\n\n**TimeB**\n...)
-    if (teamA && teamB && text.includes(`\n\n**${teamB.shortName}**`)) {
+    // Extrai artilheiros do bloco de texto da Etapa 3 (com ou sem emoji do clube antes de **Time**)
+    if (
+      teamA &&
+      teamB &&
+      text.includes(`**${teamA.shortName}**`) &&
+      text.includes(`**${teamB.shortName}**`) &&
+      text.includes('\n\n')
+    ) {
       const blocks = text.split('\n\n');
-      if (blocks[0] && blocks[0].startsWith(`**${teamA.shortName}**`)) {
+      if (blocks[0]?.includes(`**${teamA.shortName}**`)) {
         rawGoalsA = parseScorerBlockLines(blocks[0]);
       }
-      if (blocks[1] && blocks[1].startsWith(`**${teamB.shortName}**`)) {
+      if (blocks[1]?.includes(`**${teamB.shortName}**`)) {
         rawGoalsB = parseScorerBlockLines(blocks[1]);
       }
     }
@@ -346,7 +358,7 @@ function progressBar(step, total = 4) {
 }
 
 function formatScorersInline(scorers) {
-  if (!scorers.length) return '*— nenhum gol registrado*';
+  if (!scorers.length) return '-# Nenhum gol informado';
   return scorers.map((s) => `${E.m_ball} **${s.name}** \`${s.minute || '—'}\``).join('\n');
 }
 
@@ -357,7 +369,7 @@ function buildLeagueButtonsRow(stepActionPrefix, session) {
       new ButtonBuilder()
         .setCustomId(encodeId(`${stepActionPrefix}${idx}`, session, { leagueIdx: idx }))
         .setLabel(LEAGUE_SHORT[idx])
-        .setStyle(idx === activeIdx ? ButtonStyle.Primary : ButtonStyle.Secondary)
+        .setStyle(idx === activeIdx ? ButtonStyle.Danger : ButtonStyle.Secondary)
     )
   );
 }
@@ -419,7 +431,7 @@ function buildStep1View(session) {
             .setCustomId(encodeId('s2', session))
             .setLabel('Próximo')
             .setEmoji({ id: UI_EMOJI_IDS.m_next, name: 'm_next' })
-            .setStyle(ButtonStyle.Primary)
+            .setStyle(ButtonStyle.Danger)
         )
       );
   }
@@ -451,7 +463,7 @@ function buildStep2View(session) {
         .setCustomId(encodeId('s3', session))
         .setLabel('Próximo')
         .setEmoji({ id: UI_EMOJI_IDS.m_next, name: 'm_next' })
-        .setStyle(ButtonStyle.Primary)
+        .setStyle(ButtonStyle.Danger)
     );
   }
 
@@ -503,8 +515,8 @@ function buildStep3View(session) {
     .addSeparatorComponents(new SeparatorBuilder().setDivider(false).setSpacing(SeparatorSpacingSize.Small))
     .addTextDisplayComponents(
       new TextDisplayBuilder().setContent(
-        `**${teamA.shortName}**\n${formatScorersInline(scorersA)}\n\n` +
-          `**${teamB.shortName}**\n${formatScorersInline(scorersB)}`
+        `${clubEmoji(teamA)} **${teamA.shortName}**\n${formatScorersInline(scorersA)}\n\n` +
+          `${clubEmoji(teamB)} **${teamB.shortName}**\n${formatScorersInline(scorersB)}`
       )
     )
     .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
@@ -518,13 +530,13 @@ function buildStep3View(session) {
         new ButtonBuilder()
           .setCustomId(encodeId('inv', session))
           .setLabel('Inverter')
-          .setEmoji({ id: UI_EMOJI_IDS.m_shield, name: 'm_shield' })
+          .setEmoji({ id: UI_EMOJI_IDS.m_swap, name: 'm_swap' })
           .setStyle(ButtonStyle.Secondary),
         new ButtonBuilder()
           .setCustomId(encodeId('gen', session))
           .setLabel('Gerar arte')
           .setEmoji({ id: UI_EMOJI_IDS.m_sparkles, name: 'm_sparkles' })
-          .setStyle(ButtonStyle.Success)
+          .setStyle(ButtonStyle.Danger)
       )
     );
 
@@ -585,7 +597,7 @@ function buildStep4View(session, attachmentName, isPublic = false) {
           .setCustomId(encodeId('pub', session))
           .setLabel('Publicar')
           .setEmoji({ id: UI_EMOJI_IDS.m_send, name: 'm_send' })
-          .setStyle(ButtonStyle.Success),
+          .setStyle(ButtonStyle.Danger),
         new ButtonBuilder()
           .setCustomId(encodeId('svg', session))
           .setLabel('Baixar SVG')

@@ -103,6 +103,10 @@ function validateComponentTree(nodes, ctx, stats = { count: 0, textLen: 0 }) {
     if (node.type === 2) {
       // Button
       assert.ok(node.label && node.label.length <= 80, `${ctx}: Button label invalid`);
+      assert.ok(
+        node.style === 2 || node.style === 4,
+        `${ctx}: Button "${node.label}" uses disallowed style ${node.style} (only Secondary=2 or Danger=4 allowed)`
+      );
       if (node.emoji?.id) {
         assert.ok(VALID_EMOJI_IDS.has(node.emoji.id), `${ctx}: Button emoji ID ${node.emoji.id} not in emojis.json`);
       }
@@ -175,7 +179,7 @@ async function run() {
     }
   });
 
-  await check('League logo, 3 bundled fonts, template, and 50 emojis exist', () => {
+  await check('League logo, 3 bundled fonts, template, and 51 emojis exist', () => {
     assert.ok(fs.existsSync(UTSD_LOGO));
     assert.equal(fs.readFileSync(UTSD_LOGO).subarray(0, 4).toString('hex'), '89504e47');
     for (const f of ['BarlowCondensed-ExtraBold.ttf', 'Inter-SemiBold.ttf', 'Inter-Bold.ttf']) {
@@ -184,7 +188,7 @@ async function run() {
     }
     const tpl = fs.readFileSync(path.join(__dirname, 'templates', 'utsd.svg'), 'utf8');
     assert.ok(tpl.includes('{{BG_IMAGE_URI}}') && tpl.includes('{{SCORERS_SVG_ROWS}}'));
-    assert.equal(Object.keys(UI_EMOJI_IDS).length, 18);
+    assert.equal(Object.keys(UI_EMOJI_IDS).length, 19);
     assert.equal(Object.keys(CLUB_EMOJI_IDS).length, 32);
   });
 
@@ -421,7 +425,7 @@ async function run() {
   if (fs.existsSync(envPath)) {
     const token = (fs.readFileSync(envPath, 'utf8').match(/^DISCORD_TOKEN=(.+)$/m) || [])[1]?.trim();
     if (token) {
-      await check('Global commands empty, guilds have exactly [placar, times], 50 app emojis live', async () => {
+      await check('Global commands empty, guilds have exactly [placar, times], 51 app emojis live', async () => {
         const headers = { Authorization: 'Bot ' + token };
         const appRes = await fetch('https://discord.com/api/v10/applications/@me', { headers });
         assert.equal(appRes.status, 200, `Discord auth returned ${appRes.status}`);
