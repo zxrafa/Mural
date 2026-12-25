@@ -3,7 +3,9 @@
 require('dotenv').config();
 
 const fs = require('node:fs');
+const http = require('node:http');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const {
   Client,
   Events,
@@ -11,12 +13,27 @@ const {
   Options,
   SlashCommandBuilder,
   AttachmentBuilder,
-  EmbedBuilder,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  StringSelectMenuBuilder,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  ContainerBuilder,
+  SectionBuilder,
+  TextDisplayBuilder,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
+  MediaGalleryBuilder,
+  MediaGalleryItemBuilder,
+  MessageFlags,
   REST,
   Routes,
 } = require('discord.js');
-const { renderPoster, escapeXml } = require('./posterGenerator');
+const { renderPoster } = require('./posterGenerator');
 const { CLUBS } = require('./clubs');
+const EMOJI_IDS = require('./emojis.json');
 
 const TOKEN = process.env.DISCORD_TOKEN;
 if (!TOKEN) {
@@ -29,8 +46,71 @@ const DEFAULT_MATCHWEEK = process.env.DEFAULT_MATCHWEEK || 'RODADA 1';
 const CLUBS_DIR = path.join(__dirname, 'assets', 'clubs');
 const UTSD_LOGO_PATH = path.join(__dirname, 'assets', 'utsd-logo.png');
 
-// Permissões mínimas: View Channels (1024) + Send Messages (2048) + Embed Links (16384) + Attach Files (32768)
+// Identidade visual do bot Mural (extraída da logo oficial)
+const MURAL_CORAL = 0xf86050;
+const MURAL_PEACH = 0xf8d0c8;
 const INVITE_PERMISSIONS = '52224';
+
+// Emojis personalizados criados diretamente no app Mural (Iconify + barra de progresso)
+const E = Object.freeze(
+  Object.fromEntries(Object.entries(EMOJI_IDS).map(([name, id]) => [name, `<:${name}:${id}>`]))
+);
+
+const LEAGUES = ['Premier League', 'La Liga', 'Serie A TIM', 'Ligue 1'];
+
+// Sessões leves em memória (somente texto/URLs, TTL 15 min, máx. 25 simultâneas)
+const SESSION_TTL_MS = 15 * 60 * 1000;
+const MAX_SESSIONS = 25;
+const sessions = new Map();
+
+function createSession(userId, photoUrl) {
+  cleanupSessions();
+  if (sessions.size >= MAX_SESSIONS) {
+    const oldestKey = sessions.keys().next().value;
+    if (oldestKey) sessions.delete(oldestKey);
+  }
+  const id = crypto.randomBytes(4).toString('hex');
+  const session = {
+    id,
+    userId,
+    photoUrl,
+    step: 1,
+    leagueA: 'Premier League',
+    leagueB: 'La Liga',
+    teamACode: null,
+    teamBCode: null,
+    scoreA: 0,
+    scoreB: 0,
+    rawGoalsA: '',
+    rawGoalsB: '',
+    season: DEFAULT_SEASON,
+    matchweek: DEFAULT_MATCHWEEK,
+    createdAt: Date.now(),
+  };
+  sessions.set(id, session);
+  return session;
+}
+
+function getSession(id, userId) {
+  const s = sessions.get(id);
+  if (!s) return null;
+  if (Date.now() - s.createdAt > SESSION_TTL_MS) {
+    sessions.delete(id);
+    return null;
+  }
+  if (s.userId !== userId) return null;
+  s.createdAt = Date.now();
+  return s;
+}
+
+function cleanupSessions() {
+  const now = Date.now();
+  for (const [id, s] of sessions.entries()) {
+    if (now - s.createdAt > SESSION_TTL_MS) sessions.delete(id);
+  }
+}
+
+setInterval(cleanupSessions, 5 * 60 * 1000).unref();
 
 function normalizeText(value) {
   return String(value ?? '')
@@ -46,74 +126,16 @@ function slugifyTeam(name) {
     .replace(/^-+|-+$/g, '');
 }
 
-function findClub(query) {
-  const q = normalizeText(query);
-  if (!q) return null;
-  return (
-    CLUBS.find((c) => normalizeText(c.code) === q) ||
-    CLUBS.find((c) => normalizeText(c.name) === q) ||
-    CLUBS.find((c) => normalizeText(c.shortName) === q) ||
-    CLUBS.find((c) => slugifyTeam(c.name) === slugifyTeam(q)) ||
-    null
-  );
+function getClub(code) {
+  return CLUBS.find((c) => c.code === code) || null;
 }
 
-function getTeamInitials(name) {
-  const words = String(name ?? '')
-    .trim()
-    .toUpperCase()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (words.length === 0) return 'FC';
-  if (words.length === 1) return words[0].slice(0, 3);
-  return words
-    .slice(0, 3)
-    .map((w) => w[0])
-    .join('');
+function clubEmoji(club) {
+  return club ? `<:${club.code}:${club.emojiId}>` : E.m_shield;
 }
 
-function createPlaceholderCrestDataUri(teamName, accentHex) {
-  const initials = escapeXml(getTeamInitials(teamName));
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 184 184">
-    <path d="M92 12 L156 38 V96 C156 135 129 161 92 173 C55 161 28 135 28 96 V38 Z"
-          fill="#0B101D" stroke="#FFFFFF" stroke-width="5.5"/>
-    <path d="M92 24 L145 46 V95 C145 127 123 149 92 160 C61 149 39 127 39 95 V46 Z"
-          fill="none" stroke="${accentHex}" stroke-width="4"/>
-    <text x="92" y="106" text-anchor="middle"
-          font-family="Barlow Condensed" font-weight="800" font-size="44"
-          letter-spacing="2" fill="#FFFFFF">${initials}</text>
-  </svg>`;
-  return `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`;
-}
-
-function resolveClubLogo(teamInput, logoAttachment, fallbackAccent) {
-  if (logoAttachment?.url) {
-    return {
-      name: (findClub(teamInput)?.name || teamInput).toUpperCase(),
-      logoPath: logoAttachment.url,
-    };
-  }
-
-  const matched = findClub(teamInput);
-  if (matched) {
-    const verifiedPath = path.join(CLUBS_DIR, `${matched.code.toLowerCase()}.png`);
-    if (fs.existsSync(verifiedPath)) {
-      return { name: matched.name, logoPath: verifiedPath };
-    }
-  }
-
-  const slug = slugifyTeam(teamInput);
-  for (const ext of ['.png', '.jpg', '.jpeg', '.webp', '.svg']) {
-    const filePath = path.join(CLUBS_DIR, `${slug}${ext}`);
-    if (fs.existsSync(filePath)) {
-      return { name: String(teamInput).trim().toUpperCase(), logoPath: filePath };
-    }
-  }
-
-  return {
-    name: String(teamInput).trim().toUpperCase(),
-    logoPath: createPlaceholderCrestDataUri(teamInput, fallbackAccent),
-  };
+function clubLogoPath(club) {
+  return path.join(CLUBS_DIR, `${club.code.toLowerCase()}.png`);
 }
 
 function minuteSortKey(min) {
@@ -123,19 +145,17 @@ function minuteSortKey(min) {
 }
 
 /**
- * Agrupa múltiplos gols do mesmo jogador em uma única linha ordenada cronologicamente.
+ * Agrupa múltiplos gols do mesmo jogador em ordem cronológica.
  * Aceita: "Hulk 9, Hulk 58", "Hulk 9 58", "Hulk (9, 58, 90+2)" e "18' Flaco López".
  */
 function parseScorers(raw) {
   if (!raw || !String(raw).trim()) return [];
-
   const entries = [];
   let current = '';
   let parenDepth = 0;
   for (const ch of String(raw)) {
     if (ch === '(') parenDepth += 1;
     else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
-
     if (parenDepth === 0 && (ch === ',' || ch === ';' || ch === '|' || ch === '\n')) {
       if (current.trim()) entries.push(current.trim());
       current = '';
@@ -150,9 +170,7 @@ function parseScorers(raw) {
     const cleanName = String(name ?? '').trim();
     if (!cleanName) return;
     const key = normalizeText(cleanName);
-    if (!grouped.has(key)) {
-      grouped.set(key, { name: cleanName, minutes: [] });
-    }
+    if (!grouped.has(key)) grouped.set(key, { name: cleanName, minutes: [] });
     const target = grouped.get(key);
     for (const min of mins) {
       const cleanMin = String(min ?? '').replace(/'/g, '').trim();
@@ -166,19 +184,16 @@ function parseScorers(raw) {
       addGoal(parenMatch[1], parenMatch[2].match(/\d+(?:\+\d+)?/g) || []);
       continue;
     }
-
     const endMultiMatch = entry.match(/^(.+?)\s+((?:\d+(?:\+\d+)?'?\s*)+)$/);
     if (endMultiMatch) {
       addGoal(endMultiMatch[1], endMultiMatch[2].match(/\d+(?:\+\d+)?/g) || []);
       continue;
     }
-
     const startMatch = entry.match(/^\(?(\d+(?:\+\d+)?)'?\)?\s+(.+)$/);
     if (startMatch) {
       addGoal(startMatch[2], [startMatch[1]]);
       continue;
     }
-
     addGoal(entry, []);
   }
 
@@ -191,86 +206,356 @@ function parseScorers(raw) {
   }));
 }
 
-function addPosterOptions(builder, defaultSeason) {
-  return builder
-    .addStringOption((opt) =>
-      opt
-        .setName('time_a')
-        .setDescription('Selecione o Time A (digite nome, sigla ou liga para filtrar)')
-        .setAutocomplete(true)
-        .setRequired(true)
+function parseScoreString(raw) {
+  const m = String(raw ?? '').trim().match(/^(\d{1,2})\s*[xX×:\-]\s*(\d{1,2})$/);
+  if (!m) return null;
+  return { scoreA: Number(m[1]), scoreB: Number(m[2]) };
+}
+
+/**
+ * Monta a barra de progresso visual (6 segmentos contínuos) com os emojis próprios do Mural.
+ */
+function progressBar(step, total = 3) {
+  const segments = 6;
+  const filled = Math.max(1, Math.min(segments, Math.round((step / total) * segments)));
+  const icons = [];
+  for (let i = 0; i < segments; i += 1) {
+    const on = i < filled;
+    if (i === 0) icons.push(on ? E.m_bar_l_on : E.m_bar_l_off);
+    else if (i === segments - 1) icons.push(on ? E.m_bar_r_on : E.m_bar_r_off);
+    else icons.push(on ? E.m_bar_m_on : E.m_bar_m_off);
+  }
+  const label = step >= total ? 'Pronto' : `Etapa ${step}/${total}`;
+  return `${icons.join('')}  \`${label}\``;
+}
+
+function formatScorersInline(scorers) {
+  if (!scorers.length) return '*— nenhum gol registrado*';
+  return scorers.map((s) => `${E.m_ball} **${s.name}** \`${s.minute || '—'}\``).join('\n');
+}
+
+function buildStep1View(session) {
+  const teamA = getClub(session.teamACode);
+  const teamB = getClub(session.teamBCode);
+  const ready = Boolean(teamA && teamB);
+
+  const container = new ContainerBuilder()
+    .setAccentColor(MURAL_CORAL)
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `## ${E.m_shield}  Mural · Novo Placar\n` +
+          `${progressBar(1, 3)}\n` +
+          `> Escolha os dois times para começar.`
+      )
     )
-    .addStringOption((opt) =>
-      opt
-        .setName('time_b')
-        .setDescription('Selecione o Time B (digite nome, sigla ou liga para filtrar)')
-        .setAutocomplete(true)
-        .setRequired(true)
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `**Casa:** ${teamA ? `${clubEmoji(teamA)} **${teamA.shortName}**` : '`selecione abaixo`'}\n` +
+          `**Fora:** ${teamB ? `${clubEmoji(teamB)} **${teamB.shortName}**` : '`selecione abaixo`'}`
+      )
     )
-    .addIntegerOption((opt) =>
-      opt.setName('placar_a').setDescription('Gols do Time A').setMinValue(0).setMaxValue(99).setRequired(true)
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(false).setSpacing(SeparatorSpacingSize.Small));
+
+  // Seletor de liga para filtrar rapidamente (evita poluir com 32 itens)
+  const leagueSelect = new StringSelectMenuBuilder()
+    .setCustomId(`mural:league:${session.id}`)
+    .setPlaceholder(`Liga: ${session.leagueA} / ${session.leagueB} (clique para filtrar)`)
+    .addOptions(
+      LEAGUES.map((lg) => ({
+        label: lg,
+        value: lg,
+        description: `Mostrar clubes da ${lg}`,
+        emoji: { id: EMOJI_IDS.m_trophy, name: 'm_trophy' },
+      }))
+    );
+
+  const clubsA = CLUBS.filter((c) => c.league === session.leagueA);
+  const selectA = new StringSelectMenuBuilder()
+    .setCustomId(`mural:teamA:${session.id}`)
+    .setPlaceholder(`Time da casa (${session.leagueA})`)
+    .addOptions(
+      clubsA.map((c) => ({
+        label: c.shortName,
+        value: c.code,
+        description: `${c.code} · ${c.league}`,
+        emoji: { id: c.emojiId, name: c.code },
+        default: session.teamACode === c.code,
+      }))
+    );
+
+  const clubsB = CLUBS.filter((c) => c.league === session.leagueB);
+  const selectB = new StringSelectMenuBuilder()
+    .setCustomId(`mural:teamB:${session.id}`)
+    .setPlaceholder(`Time de fora (${session.leagueB})`)
+    .addOptions(
+      clubsB.map((c) => ({
+        label: c.shortName,
+        value: c.code,
+        description: `${c.code} · ${c.league}`,
+        emoji: { id: c.emojiId, name: c.code },
+        default: session.teamBCode === c.code,
+      }))
+    );
+
+  const buttons = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`mural:swap:${session.id}`)
+      .setLabel('Alternar ligas')
+      .setEmoji({ id: EMOJI_IDS.m_trophy, name: 'm_trophy' })
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`mural:to2:${session.id}`)
+      .setLabel('Próximo')
+      .setEmoji({ id: EMOJI_IDS.m_next, name: 'm_next' })
+      .setStyle(ButtonStyle.Primary)
+      .setDisabled(!ready)
+  );
+
+  container
+    .addActionRowComponents(new ActionRowBuilder().addComponents(leagueSelect))
+    .addActionRowComponents(new ActionRowBuilder().addComponents(selectA))
+    .addActionRowComponents(new ActionRowBuilder().addComponents(selectB))
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+    .addActionRowComponents(buttons);
+
+  return [container];
+}
+
+function buildStep2View(session) {
+  const teamA = getClub(session.teamACode);
+  const teamB = getClub(session.teamBCode);
+  const scorersA = parseScorers(session.rawGoalsA);
+  const scorersB = parseScorers(session.rawGoalsB);
+
+  const container = new ContainerBuilder()
+    .setAccentColor(MURAL_CORAL)
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `## ${E.m_edit}  Mural · Placar e Gols\n` +
+          `${progressBar(2, 3)}`
+      )
     )
-    .addIntegerOption((opt) =>
-      opt.setName('placar_b').setDescription('Gols do Time B').setMinValue(0).setMaxValue(99).setRequired(true)
-    )
-    .addAttachmentOption((opt) =>
-      opt.setName('foto').setDescription('Foto de fundo da partida (PNG, JPG ou WebP)').setRequired(true)
-    )
-    .addStringOption((opt) =>
-      opt
-        .setName('gols_a')
-        .setDescription('Ex: Hulk 9 58, Paulinho 61 (ou repita: Hulk 9, Hulk 58)')
-        .setRequired(false)
-    )
-    .addStringOption((opt) =>
-      opt
-        .setName('gols_b')
-        .setDescription('Ex: Mbappé 12 45+2 88')
-        .setRequired(false)
-    )
-    .addStringOption((opt) =>
-      opt.setName('temporada').setDescription(`Ex: ${defaultSeason}`).setRequired(false)
-    )
-    .addStringOption((opt) =>
-      opt.setName('rodada').setDescription(`Ex: ${DEFAULT_MATCHWEEK}`).setRequired(false)
-    )
-    .addStringOption((opt) =>
-      opt
-        .setName('formato')
-        .setDescription('Escolha receber PNG, SVG ou ambos')
-        .addChoices(
-          { name: 'PNG (padrão)', value: 'png' },
-          { name: 'SVG (arquivo vetorial)', value: 'svg' },
-          { name: 'PNG + SVG', value: 'ambos' }
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+    .addSectionComponents(
+      new SectionBuilder()
+        .addTextDisplayComponents(
+          new TextDisplayBuilder().setContent(
+            `### ${clubEmoji(teamA)} ${teamA.shortName}   **${session.scoreA} × ${session.scoreB}**   ${teamB.shortName} ${clubEmoji(teamB)}\n` +
+              `-# ${E.m_calendar}  ${session.season.toUpperCase()}  •  ${session.matchweek.toUpperCase()}`
+          )
         )
-        .setRequired(false)
+        .setButtonAccessory(
+          new ButtonBuilder()
+            .setCustomId(`mural:modal:${session.id}`)
+            .setLabel('Editar dados')
+            .setEmoji({ id: EMOJI_IDS.m_edit, name: 'm_edit' })
+            .setStyle(ButtonStyle.Secondary)
+        )
     )
-    .addAttachmentOption((opt) =>
-      opt.setName('logo_a').setDescription('Escudo customizado do Time A (opcional)').setRequired(false)
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(false).setSpacing(SeparatorSpacingSize.Small))
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `**${teamA.shortName}**\n${formatScorersInline(scorersA)}\n\n` +
+          `**${teamB.shortName}**\n${formatScorersInline(scorersB)}`
+      )
     )
-    .addAttachmentOption((opt) =>
-      opt.setName('logo_b').setDescription('Escudo customizado do Time B (opcional)').setRequired(false)
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+    .addActionRowComponents(
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`mural:to1:${session.id}`)
+          .setLabel('Voltar')
+          .setEmoji({ id: EMOJI_IDS.m_back, name: 'm_back' })
+          .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId(`mural:generate:${session.id}`)
+          .setLabel('Gerar arte')
+          .setEmoji({ id: EMOJI_IDS.m_sparkles, name: 'm_sparkles' })
+          .setStyle(ButtonStyle.Success)
+      )
+    );
+
+  return [container];
+}
+
+function buildStep3View(session, attachmentName, isPublic = false) {
+  const teamA = getClub(session.teamACode);
+  const teamB = getClub(session.teamBCode);
+
+  const container = new ContainerBuilder()
+    .setAccentColor(MURAL_CORAL)
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        (isPublic
+          ? `### ${clubEmoji(teamA)} ${teamA.shortName}   **${session.scoreA} × ${session.scoreB}**   ${teamB.shortName} ${clubEmoji(teamB)}\n` +
+            `-# ${E.m_calendar}  ${session.season.toUpperCase()}  •  ${session.matchweek.toUpperCase()}  ·  Gerado por **Mural**`
+          : `## ${E.m_check}  Mural · Arte Pronta!\n` +
+            `${progressBar(3, 3)}\n` +
+            `> ${clubEmoji(teamA)} **${teamA.shortName}** \`${session.scoreA} × ${session.scoreB}\` **${teamB.shortName}** ${clubEmoji(teamB)}  ·  ${E.m_calendar} ${session.season.toUpperCase()} • ${session.matchweek.toUpperCase()}`)
+      )
+    )
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+    .addMediaGalleryComponents(
+      new MediaGalleryBuilder().addItems(
+        new MediaGalleryItemBuilder()
+          .setURL(`attachment://${attachmentName}`)
+          .setDescription(`${teamA.name} ${session.scoreA} x ${session.scoreB} ${teamB.name}`)
+      )
+    );
+
+  if (!isPublic) {
+    container
+      .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+      .addActionRowComponents(
+        new ActionRowBuilder().addComponents(
+          new ButtonBuilder()
+            .setCustomId(`mural:publish:${session.id}`)
+            .setLabel('Publicar')
+            .setEmoji({ id: EMOJI_IDS.m_send, name: 'm_send' })
+            .setStyle(ButtonStyle.Success),
+          new ButtonBuilder()
+            .setCustomId(`mural:svg:${session.id}`)
+            .setLabel('Baixar SVG')
+            .setEmoji({ id: EMOJI_IDS.m_download, name: 'm_download' })
+            .setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder()
+            .setCustomId(`mural:to2:${session.id}`)
+            .setLabel('Editar placar')
+            .setEmoji({ id: EMOJI_IDS.m_edit, name: 'm_edit' })
+            .setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder()
+            .setCustomId(`mural:to1:${session.id}`)
+            .setLabel('Trocar times')
+            .setEmoji({ id: EMOJI_IDS.m_shield, name: 'm_shield' })
+            .setStyle(ButtonStyle.Secondary)
+        )
+      );
+  }
+
+  return [container];
+}
+
+function buildClubsDirectoryView() {
+  const container = new ContainerBuilder()
+    .setAccentColor(MURAL_CORAL)
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `## ${E.m_trophy}  Clubes da UTSD\n` +
+          `> ${CLUBS.length} escudos oficiais prontos para usar no \`/placar\`.`
+      )
+    )
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+
+  for (let i = 0; i < LEAGUES.length; i += 1) {
+    const league = LEAGUES[i];
+    const items = CLUBS.filter((c) => c.league === league)
+      .map((c) => `<:${c.code}:${c.emojiId}> **${c.shortName}**`)
+      .join('  ·  ');
+
+    container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(`**${league}**\n${items}`)
+    );
+
+    if (i < LEAGUES.length - 1) {
+      container.addSeparatorComponents(new SeparatorBuilder().setDivider(false).setSpacing(SeparatorSpacingSize.Small));
+    }
+  }
+
+  return [container];
+}
+
+function buildScoreModal(session) {
+  const teamA = getClub(session.teamACode);
+  const teamB = getClub(session.teamBCode);
+
+  return new ModalBuilder()
+    .setCustomId(`mural:scoremodal:${session.id}`)
+    .setTitle('Placar e Gols')
+    .addComponents(
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('score')
+          .setLabel('Placar (ex: 3x1)')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+          .setValue(`${session.scoreA}x${session.scoreB}`)
+          .setPlaceholder('3x1')
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('goals_a')
+          .setLabel(`Gols · ${teamA.shortName} (ex: Haaland 18 64)`)
+          .setStyle(TextInputStyle.Short)
+          .setRequired(false)
+          .setValue(session.rawGoalsA)
+          .setPlaceholder('Mbappé 18 64, Vini Jr 82')
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('goals_b')
+          .setLabel(`Gols · ${teamB.shortName} (opcional)`)
+          .setStyle(TextInputStyle.Short)
+          .setRequired(false)
+          .setValue(session.rawGoalsB)
+          .setPlaceholder('Yamal 41')
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('season')
+          .setLabel('Temporada')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(false)
+          .setValue(session.season)
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('matchweek')
+          .setLabel('Rodada')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(false)
+          .setValue(session.matchweek)
+      )
     );
 }
 
 function buildCommands() {
-  const resultado = addPosterOptions(
-    new SlashCommandBuilder()
-      .setName('resultado')
-      .setDescription('Gera o pôster/SVG de Fim de Jogo da UTSD — Bege & Azul (1600x1200)'),
-    DEFAULT_SEASON
-  );
+  const placar = new SlashCommandBuilder()
+    .setName('placar')
+    .setDescription('Cria o placar da UTSD passo a passo')
+    .addAttachmentOption((opt) =>
+      opt.setName('foto').setDescription('Foto de fundo do jogo').setRequired(true)
+    );
 
   const times = new SlashCommandBuilder()
     .setName('times')
-    .setDescription('Mostra todos os 32 times cadastrados com os escudos oficiais');
+    .setDescription('Lista os 32 clubes disponíveis');
 
-  return [resultado.toJSON(), times.toJSON()];
+  return [placar.toJSON(), times.toJSON()];
 }
 
 function formatRssMb() {
-  const mb = process.memoryUsage().rss / (1024 * 1024);
-  return `${mb.toFixed(1)} MB`;
+  return `${(process.memoryUsage().rss / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+async function generateSessionResult(session, formato = 'png') {
+  const teamA = getClub(session.teamACode);
+  const teamB = getClub(session.teamBCode);
+  return renderPoster(
+    {
+      teamA: { name: teamA.name, logoPath: clubLogoPath(teamA) },
+      teamB: { name: teamB.name, logoPath: clubLogoPath(teamB) },
+      scoreA: session.scoreA,
+      scoreB: session.scoreB,
+      scorersA: parseScorers(session.rawGoalsA),
+      scorersB: parseScorers(session.rawGoalsB),
+      season: session.season,
+      matchweek: session.matchweek,
+      bgImageUrl: session.photoUrl,
+      leagueLogoPath: UTSD_LOGO_PATH,
+    },
+    formato
+  );
 }
 
 // Cliente Discord ultra-enxuto: zero cache de mensagens, membros, usuários, reações, voz, emojis, etc.
@@ -302,25 +587,30 @@ const client = new Client({
   },
 });
 
-client.once(Events.ClientReady, async (readyClient) => {
-  const inviteUrl = `https://discord.com/oauth2/authorize?client_id=${readyClient.user.id}&permissions=${INVITE_PERMISSIONS}&scope=bot%20applications.commands`;
-  console.log(`Bot online: ${readyClient.user.tag} (ID: ${readyClient.user.id}) | RAM RSS: ${formatRssMb()}`);
-  console.log(`Times carregados: ${CLUBS.length} | Servidores: ${readyClient.guilds.cache.size}`);
-  console.log(`Invite URL: ${inviteUrl}`);
-
+async function syncGuildOnlyCommands(readyClient) {
   const commands = buildCommands();
   const rest = new REST({ version: '10' }).setToken(TOKEN);
 
-  try {
-    await rest.put(Routes.applicationCommands(readyClient.user.id), { body: commands });
-    console.log('Comandos globais /resultado e /times registrados.');
+  // Limpa comandos globais antigos para eliminar duplicados definitivamente
+  await rest.put(Routes.applicationCommands(readyClient.user.id), { body: [] });
+  console.log('Comandos globais antigos removidos (zero duplicados).');
 
-    for (const guild of readyClient.guilds.cache.values()) {
-      await rest.put(Routes.applicationGuildCommands(readyClient.user.id, guild.id), { body: commands });
-      console.log(`Comandos sincronizados no servidor: ${guild.name}`);
-    }
+  for (const guild of readyClient.guilds.cache.values()) {
+    await rest.put(Routes.applicationGuildCommands(readyClient.user.id, guild.id), { body: commands });
+    console.log(`Comandos sincronizados (${guild.name}): /placar, /times`);
+  }
+}
+
+client.once(Events.ClientReady, async (readyClient) => {
+  const inviteUrl = `https://discord.com/oauth2/authorize?client_id=${readyClient.user.id}&permissions=${INVITE_PERMISSIONS}&scope=bot%20applications.commands`;
+  console.log(`Mural online: ${readyClient.user.tag} (ID: ${readyClient.user.id}) | RAM RSS: ${formatRssMb()}`);
+  console.log(`Clubes: ${CLUBS.length} | Emojis: ${Object.keys(EMOJI_IDS).length} | Servidores: ${readyClient.guilds.cache.size}`);
+  console.log(`Invite URL: ${inviteUrl}`);
+
+  try {
+    await syncGuildOnlyCommands(readyClient);
   } catch (err) {
-    console.error('Erro ao registrar comandos slash:', err.message);
+    console.error('Erro ao sincronizar comandos:', err.message);
   }
 });
 
@@ -328,125 +618,278 @@ client.on(Events.GuildCreate, async (guild) => {
   try {
     const rest = new REST({ version: '10' }).setToken(TOKEN);
     await rest.put(Routes.applicationGuildCommands(client.user.id, guild.id), { body: buildCommands() });
-    console.log(`Novo servidor conectado e comandos sincronizados: ${guild.name}`);
+    console.log(`Novo servidor sincronizado: ${guild.name}`);
   } catch (err) {
-    console.error(`Erro ao sincronizar comandos no servidor ${guild.name}:`, err.message);
+    console.error(`Erro ao sincronizar ${guild.name}:`, err.message);
   }
 });
 
-client.on(Events.InteractionCreate, async (interaction) => {
-  if (interaction.isAutocomplete()) {
-    if (interaction.commandName !== 'resultado') return;
-    const focused = interaction.options.getFocused(true);
-    if (focused.name !== 'time_a' && focused.name !== 'time_b') return;
-
-    const q = normalizeText(focused.value);
-    const filtered = q
-      ? CLUBS.filter(
-          (c) =>
-            normalizeText(c.name).includes(q) ||
-            normalizeText(c.shortName).includes(q) ||
-            normalizeText(c.code).includes(q) ||
-            normalizeText(c.league).includes(q)
+function expiredContainer() {
+  return [
+    new ContainerBuilder()
+      .setAccentColor(MURAL_PEACH)
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          `${E.m_image}  Esta sessão expirou. Use \`/placar\` novamente para criar uma nova arte.`
         )
-      : CLUBS;
+      ),
+  ];
+}
 
-    await interaction.respond(
-      filtered.slice(0, 25).map((c) => ({
-        name: `${c.shortName} (${c.code}) — ${c.league}`.slice(0, 100),
-        value: c.code,
-      }))
-    );
-    return;
-  }
-
-  if (!interaction.isChatInputCommand()) return;
-
-  if (interaction.commandName === 'times') {
-    const leagues = ['Premier League', 'La Liga', 'Serie A TIM', 'Ligue 1'];
-    const embed = new EmbedBuilder()
-      .setTitle('UTSD — Times cadastrados (32 clubes)')
-      .setColor(0x0843e8)
-      .setDescription('Use `/resultado` e selecione pelo menu de `time_a` e `time_b`.');
-
-    for (const league of leagues) {
-      const list = CLUBS.filter((c) => c.league === league)
-        .map((c) => `<:${c.code}:${c.emojiId}> **${c.shortName}** (\`${c.code}\`)`)
-        .join('\n');
-      embed.addFields({ name: league, value: list, inline: true });
-    }
-
-    await interaction.reply({ embeds: [embed], ephemeral: true });
-    return;
-  }
-
-  if (interaction.commandName !== 'resultado') return;
-
-  const foto = interaction.options.getAttachment('foto', true);
-  if (foto.contentType && !foto.contentType.startsWith('image/')) {
-    await interaction.reply({
-      content: 'O arquivo enviado em `foto` precisa ser uma imagem (PNG, JPG ou WebP).',
-      ephemeral: true,
-    });
-    return;
-  }
-
-  await interaction.deferReply();
-
+client.on(Events.InteractionCreate, async (interaction) => {
   try {
-    const teamAInput = interaction.options.getString('time_a', true);
-    const teamBInput = interaction.options.getString('time_b', true);
-    const scoreA = interaction.options.getInteger('placar_a', true);
-    const scoreB = interaction.options.getInteger('placar_b', true);
-    const rawGoalsA = interaction.options.getString('gols_a') || '';
-    const rawGoalsB = interaction.options.getString('gols_b') || '';
-    const season = interaction.options.getString('temporada') || DEFAULT_SEASON;
-    const matchweek = interaction.options.getString('rodada') || DEFAULT_MATCHWEEK;
-    const formato = interaction.options.getString('formato') || 'png';
-    const logoAAtt = interaction.options.getAttachment('logo_a');
-    const logoBAtt = interaction.options.getAttachment('logo_b');
+    // ── Slash commands ──────────────────────────────────────────────────────
+    if (interaction.isChatInputCommand()) {
+      if (interaction.commandName === 'times') {
+        await interaction.reply({
+          components: buildClubsDirectoryView(),
+          flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+        });
+        return;
+      }
 
-    const teamA = resolveClubLogo(teamAInput, logoAAtt, '#0843E8');
-    const teamB = resolveClubLogo(teamBInput, logoBAtt, '#FBE090');
+      if (interaction.commandName === 'placar') {
+        const foto = interaction.options.getAttachment('foto', true);
+        if (foto.contentType && !foto.contentType.startsWith('image/')) {
+          await interaction.reply({
+            components: [
+              new ContainerBuilder()
+                .setAccentColor(MURAL_CORAL)
+                .addTextDisplayComponents(
+                  new TextDisplayBuilder().setContent(`${E.m_image}  Envie uma imagem válida (PNG, JPG ou WebP).`)
+                ),
+            ],
+            flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+          });
+          return;
+        }
 
-    const { pngBuffer, svgMarkup } = await renderPoster(
-      {
-        teamA,
-        teamB,
-        scoreA,
-        scoreB,
-        scorersA: parseScorers(rawGoalsA),
-        scorersB: parseScorers(rawGoalsB),
-        season,
-        matchweek,
-        bgImageUrl: foto.url,
-        leagueLogoPath: UTSD_LOGO_PATH,
-      },
-      formato
-    );
-
-    const slugA = slugifyTeam(teamA.name) || 'time-a';
-    const slugB = slugifyTeam(teamB.name) || 'time-b';
-    const files = [];
-
-    if (pngBuffer) {
-      files.push(new AttachmentBuilder(pngBuffer, { name: `utsd-${slugA}-x-${slugB}.png` }));
-    }
-    if (svgMarkup) {
-      files.push(new AttachmentBuilder(Buffer.from(svgMarkup, 'utf8'), { name: `utsd-${slugA}-x-${slugB}.svg` }));
+        const session = createSession(interaction.user.id, foto.url);
+        await interaction.reply({
+          components: buildStep1View(session),
+          flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      return;
     }
 
-    await interaction.editReply({ files });
+    // ── Select menus ────────────────────────────────────────────────────────
+    if (interaction.isStringSelectMenu() && interaction.customId.startsWith('mural:')) {
+      const [, action, sid] = interaction.customId.split(':');
+      const session = getSession(sid, interaction.user.id);
+      if (!session) {
+        await interaction.update({ components: expiredContainer(), flags: MessageFlags.IsComponentsV2 });
+        return;
+      }
+
+      const value = interaction.values[0];
+      if (action === 'league') {
+        session.leagueA = value;
+        session.leagueB = value;
+      } else if (action === 'teamA') {
+        session.teamACode = value;
+      } else if (action === 'teamB') {
+        session.teamBCode = value;
+      }
+
+      await interaction.update({
+        components: buildStep1View(session),
+        flags: MessageFlags.IsComponentsV2,
+      });
+      return;
+    }
+
+    // ── Buttons ─────────────────────────────────────────────────────────────
+    if (interaction.isButton() && interaction.customId.startsWith('mural:')) {
+      const [, action, sid] = interaction.customId.split(':');
+      const session = getSession(sid, interaction.user.id);
+      if (!session) {
+        await interaction.update({ components: expiredContainer(), flags: MessageFlags.IsComponentsV2 });
+        return;
+      }
+
+      if (action === 'swap') {
+        const idxA = (LEAGUES.indexOf(session.leagueA) + 1) % LEAGUES.length;
+        const idxB = (idxA + 1) % LEAGUES.length;
+        session.leagueA = LEAGUES[idxA];
+        session.leagueB = LEAGUES[idxB];
+        await interaction.update({
+          components: buildStep1View(session),
+          flags: MessageFlags.IsComponentsV2,
+        });
+        return;
+      }
+
+      if (action === 'to1') {
+        session.step = 1;
+        await interaction.update({
+          components: buildStep1View(session),
+          attachments: [],
+          flags: MessageFlags.IsComponentsV2,
+        });
+        return;
+      }
+
+      if (action === 'to2') {
+        session.step = 2;
+        await interaction.update({
+          components: buildStep2View(session),
+          attachments: [],
+          flags: MessageFlags.IsComponentsV2,
+        });
+        return;
+      }
+
+      if (action === 'modal') {
+        await interaction.showModal(buildScoreModal(session));
+        return;
+      }
+
+      if (action === 'generate') {
+        await interaction.deferUpdate();
+        const { pngBuffer } = await generateSessionResult(session, 'png');
+        const teamA = getClub(session.teamACode);
+        const teamB = getClub(session.teamBCode);
+        const fileName = `mural-${slugifyTeam(teamA.shortName)}-${slugifyTeam(teamB.shortName)}.png`;
+        session.step = 3;
+
+        await interaction.editReply({
+          components: buildStep3View(session, fileName, false),
+          files: [new AttachmentBuilder(pngBuffer, { name: fileName })],
+          attachments: [],
+          flags: MessageFlags.IsComponentsV2,
+        });
+        return;
+      }
+
+      if (action === 'svg') {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const { svgMarkup } = await generateSessionResult(session, 'svg');
+        const teamA = getClub(session.teamACode);
+        const teamB = getClub(session.teamBCode);
+        const fileName = `mural-${slugifyTeam(teamA.shortName)}-${slugifyTeam(teamB.shortName)}.svg`;
+        await interaction.editReply({
+          content: `${E.m_download}  Arquivo vetorial pronto:`,
+          files: [new AttachmentBuilder(Buffer.from(svgMarkup, 'utf8'), { name: fileName })],
+        });
+        return;
+      }
+
+      if (action === 'publish') {
+        await interaction.deferUpdate();
+        const { pngBuffer } = await generateSessionResult(session, 'png');
+        const teamA = getClub(session.teamACode);
+        const teamB = getClub(session.teamBCode);
+        const fileName = `mural-${slugifyTeam(teamA.shortName)}-${slugifyTeam(teamB.shortName)}.png`;
+
+        await interaction.channel.send({
+          components: buildStep3View(session, fileName, true),
+          files: [new AttachmentBuilder(pngBuffer, { name: fileName })],
+          flags: MessageFlags.IsComponentsV2,
+        });
+
+        sessions.delete(session.id);
+        await interaction.editReply({
+          components: [
+            new ContainerBuilder()
+              .setAccentColor(MURAL_CORAL)
+              .addTextDisplayComponents(
+                new TextDisplayBuilder().setContent(
+                  `${E.m_check}  **Placar publicado no canal!** Use \`/placar\` quando quiser criar outro.`
+                )
+              ),
+          ],
+          attachments: [],
+          files: [],
+          flags: MessageFlags.IsComponentsV2,
+        });
+        return;
+      }
+    }
+
+    // ── Modal submit ────────────────────────────────────────────────────────
+    if (interaction.isModalSubmit() && interaction.customId.startsWith('mural:scoremodal:')) {
+      const sid = interaction.customId.split(':')[2];
+      const session = getSession(sid, interaction.user.id);
+      if (!session) {
+        await interaction.reply({
+          components: expiredContainer(),
+          flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      const parsed = parseScoreString(interaction.fields.getTextInputValue('score'));
+      if (!parsed) {
+        await interaction.reply({
+          components: [
+            new ContainerBuilder()
+              .setAccentColor(MURAL_CORAL)
+              .addTextDisplayComponents(
+                new TextDisplayBuilder().setContent(`${E.m_edit}  Formato de placar inválido. Use algo como \`3x1\`.`)
+              ),
+          ],
+          flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      session.scoreA = parsed.scoreA;
+      session.scoreB = parsed.scoreB;
+      session.rawGoalsA = interaction.fields.getTextInputValue('goals_a').trim();
+      session.rawGoalsB = interaction.fields.getTextInputValue('goals_b').trim();
+      session.season = interaction.fields.getTextInputValue('season').trim() || DEFAULT_SEASON;
+      session.matchweek = interaction.fields.getTextInputValue('matchweek').trim() || DEFAULT_MATCHWEEK;
+
+      await interaction.update({
+        components: buildStep2View(session),
+        flags: MessageFlags.IsComponentsV2,
+      });
+    }
   } catch (err) {
-    console.error('Erro ao gerar pôster:', err.message);
-    await interaction.editReply({
-      content: 'Não foi possível gerar a arte agora. Verifique se a imagem de fundo é válida (máx. 8MB) e tente novamente.',
-    });
+    console.error('Erro na interação:', err.message);
+    const msg = {
+      components: [
+        new ContainerBuilder()
+          .setAccentColor(MURAL_CORAL)
+          .addTextDisplayComponents(
+            new TextDisplayBuilder().setContent(
+              `${E.m_image}  Não foi possível concluir agora. Verifique se a imagem é válida (máx. 8MB) e tente novamente.`
+            )
+          ),
+      ],
+      flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+    };
+    if (interaction.replied || interaction.deferred) {
+      await interaction.followUp(msg).catch(() => {});
+    } else {
+      await interaction.reply(msg).catch(() => {});
+    }
   }
+});
+
+const PORT = Number(process.env.PORT) || 3000;
+const server = http.createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(
+    JSON.stringify({
+      status: 'ok',
+      bot: client.user?.tag || 'Mural',
+      online: client.isReady(),
+      uptime_s: Math.floor(process.uptime()),
+      rss_mb: Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(1)),
+    })
+  );
+});
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`Health-check HTTP online na porta ${PORT}`);
 });
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
+    server.close();
     client.destroy();
     process.exit(0);
   });
@@ -454,5 +897,6 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
 
 client.login(TOKEN).catch((err) => {
   console.error('Falha ao conectar no Discord:', err.message);
+  server.close();
   process.exit(1);
 });

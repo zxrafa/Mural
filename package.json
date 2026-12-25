@@ -1,7 +1,7 @@
 {
-  "name": "utsd-prf-bot",
-  "version": "1.0.0",
-  "description": "Low-RAM Discord bot for generating 1600x1200 Full Time football posters (UTSD) as PNG/SVG",
+  "name": "mural-bot",
+  "version": "2.0.0",
+  "description": "Low-RAM Discord bot (Mural) with Components V2 wizard for UTSD 1600x1200 Full Time posters",
   "main": "bot.js",
   "type": "commonjs",
   "engines": {
