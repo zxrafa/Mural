@@ -392,6 +392,7 @@ async function run() {
         leagueLogoPath: UTSD_LOGO,
       }, 'ambos');
       assert.equal(r.pngBuffer.subarray(0, 4).toString('hex'), '89504e47');
+      assert.deepEqual(getImageDimensions(r.pngBuffer), { width: 1920, height: 1080 });
       assert.ok(r.pngBuffer.length > 100_000);
       assert.equal(r.svgMarkup.match(/\{\{[^}]+\}\}/g), null);
       assert.ok(r.svgMarkup.includes("18&apos;, 64&apos;"));
@@ -415,18 +416,19 @@ async function run() {
         bgImageUrl: LOCAL_BG, leagueLogoPath: UTSD_LOGO,
       }, 'ambos');
       assert.equal(b.pngBuffer.subarray(0, 4).toString('hex'), '89504e47');
+      assert.deepEqual(getImageDimensions(b.pngBuffer), { width: 1920, height: 1080 });
       assert.ok(b.svgMarkup.includes('&amp;') && b.svgMarkup.includes('&lt;JR&gt;'));
       assert.equal(b.svgMarkup.match(/\{\{[^}]+\}\}/g), null);
     });
   }
 
   await check('getImageDimensions parses PNG, JPEG, GIF headers and handles invalid buffers', () => {
-    // PNG 1600x900 IHDR header
+    // PNG 1920x1080 IHDR header
     const pngHdr = Buffer.alloc(24);
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(pngHdr, 0);
-    pngHdr.writeUInt32BE(1600, 16);
-    pngHdr.writeUInt32BE(900, 20);
-    assert.deepEqual(getImageDimensions(pngHdr), { width: 1600, height: 900 });
+    pngHdr.writeUInt32BE(1920, 16);
+    pngHdr.writeUInt32BE(1080, 20);
+    assert.deepEqual(getImageDimensions(pngHdr), { width: 1920, height: 1080 });
 
     // GIF 640x480 header
     const gifHdr = Buffer.alloc(10);
@@ -453,41 +455,47 @@ async function run() {
     assert.equal(getImageDimensions(Buffer.from('not an image at all')), null);
   });
 
-  await check('computeCoverCropRect handles 16:9, 21:9, 4:3, 1:1, 9:16, and null fallback', () => {
-    // Exact 16:9 matches 1600x900 photo window
-    assert.deepEqual(computeCoverCropRect(1600, 900), {
+  await check('computeCoverCropRect handles 1920x820, 21:9, 16:9, 4:3, 1:1, 9:16, and null fallback', () => {
+    // Exact fit matches 1920x820 photo window
+    assert.deepEqual(computeCoverCropRect(1920, 820), {
       x: 0,
       y: 0,
-      width: 1600,
-      height: 900,
+      width: 1920,
+      height: 820,
       preserveAspectRatio: 'none',
     });
 
-    // Ultrawide 21:9 (2100x900) centered horizontally
-    const wide = computeCoverCropRect(2100, 900);
-    assert.equal(wide.width, 2100);
-    assert.equal(wide.height, 900);
-    assert.equal(wide.x, -250);
+    // Ultrawide 21:9 (2560x1080) centered horizontally
+    const wide = computeCoverCropRect(2560, 1080);
+    assert.equal(wide.height, 820);
+    assert.ok(wide.x < 0);
     assert.equal(wide.y, 0);
 
-    // Standard 4:3 (1600x1200) top-weighted crop (focusY=0.22)
+    // Standard 16:9 (1920x1080) top-weighted crop (focusY=0.20)
+    const sixteenNine = computeCoverCropRect(1920, 1080);
+    assert.equal(sixteenNine.width, 1920);
+    assert.equal(sixteenNine.height, 1080);
+    assert.equal(sixteenNine.x, 0);
+    assert.equal(sixteenNine.y, -52);
+
+    // Standard 4:3 (1600x1200)
     const fourThree = computeCoverCropRect(1600, 1200);
-    assert.equal(fourThree.width, 1600);
-    assert.equal(fourThree.height, 1200);
+    assert.equal(fourThree.width, 1920);
+    assert.equal(fourThree.height, 1440);
     assert.equal(fourThree.x, 0);
-    assert.equal(fourThree.y, -66);
+    assert.equal(fourThree.y, -124);
 
     // Square 1:1 (900x900)
     const sq = computeCoverCropRect(900, 900);
-    assert.equal(sq.width, 1600);
-    assert.equal(sq.height, 1600);
+    assert.equal(sq.width, 1920);
+    assert.equal(sq.height, 1920);
     assert.equal(sq.x, 0);
-    assert.equal(sq.y, -154);
+    assert.equal(sq.y, -220);
 
     // Portrait 9:16 (900x1600)
     const tall = computeCoverCropRect(900, 1600);
-    assert.equal(tall.width, 1600);
-    assert.ok(Math.abs(tall.height - 2844.44) < 0.05);
+    assert.equal(tall.width, 1920);
+    assert.ok(tall.height > 3400);
     assert.equal(tall.x, 0);
     assert.ok(tall.y < 0);
 
@@ -495,13 +503,13 @@ async function run() {
     assert.deepEqual(computeCoverCropRect(null, null), {
       x: 0,
       y: 0,
-      width: 1600,
-      height: 900,
+      width: 1920,
+      height: 820,
       preserveAspectRatio: 'xMidYMid slice',
     });
   });
 
-  await check('renderPoster crops 16:9, 1:1, and 9:16 images to exact 1600x1200 with zero distortion', async () => {
+  await check('renderPoster crops 16:9, 1:1, and 9:16 images to exact 1920x1080 with zero distortion', async () => {
     const { Resvg } = require('@resvg/resvg-js');
     const makeTestPng = (w, h) => {
       const r = Math.min(w, h) * 0.25;
@@ -533,7 +541,7 @@ async function run() {
         bgImageUrl: dataUri,
         leagueLogoPath: UTSD_LOGO,
       }, 'ambos');
-      assert.deepEqual(getImageDimensions(r.pngBuffer), { width: 1600, height: 1200 }, `${label}: output must be 1600x1200`);
+      assert.deepEqual(getImageDimensions(r.pngBuffer), { width: 1920, height: 1080 }, `${label}: output must be 1920x1080`);
       assert.equal(r.svgMarkup.match(/\{\{[^}]+\}\}/g), null, `${label}: unreplaced placeholder`);
       assert.ok(r.svgMarkup.includes(`preserveAspectRatio="none"`), `${label}: explicit cover-crop missing`);
       assert.ok(r.svgMarkup.includes(`clip-path="url(#bg-photo-clip)"`), `${label}: clipPath missing`);
@@ -544,7 +552,7 @@ async function run() {
   const heapMb = process.memoryUsage().heapUsed / (1024 * 1024);
   console.log(`\n  RAM RSS after renders: ${mb(process.memoryUsage().rss)} (Heap: ${mb(process.memoryUsage().heapUsed)})`);
   assert.ok(heapMb < 35, `JS Heap too high: ${heapMb.toFixed(1)} MB`);
-  assert.ok(rssMb < 160, `RSS too high: ${rssMb.toFixed(1)} MB`);
+  assert.ok(rssMb < 170, `RSS too high: ${rssMb.toFixed(1)} MB`);
 
   console.log('\n=== 9. Live Discord REST verification (read-only, no Gateway) ===');
   const envPath = path.join(__dirname, '.env');

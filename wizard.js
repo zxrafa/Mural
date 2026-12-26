@@ -636,7 +636,7 @@ function buildSvgFileView(fileName) {
       .setAccentColor(MURAL_CORAL)
       .addTextDisplayComponents(
         new TextDisplayBuilder().setContent(
-          `### ${E.m_download}  Arquivo SVG pronto\n-# Vetor editável em resolução infinita (1600×1200).`
+          `### ${E.m_download}  Arquivo SVG pronto\n-# Vetor editável em resolução infinita (1920×1080).`
         )
       )
       .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))

@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg"
      xmlns:xlink="http://www.w3.org/1999/xlink"
-     viewBox="0 0 1600 1200"
-     width="1600"
-     height="1200">
+     viewBox="0 0 1920 1080"
+     width="1920"
+     height="1080">
   <defs>
     <!-- Global subtle photo dimming + top masthead legibility vignette -->
     <linearGradient id="top-vignette" x1="0" y1="0" x2="0" y2="1">
@@ -14,30 +14,30 @@
     <!-- Smooth deep obsidian (#040710) bottom gradient scrim (clean — no watermark) -->
     <linearGradient id="bottom-scrim" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#040710" stop-opacity="0" />
-      <stop offset="46%" stop-color="#040710" stop-opacity="0" />
-      <stop offset="56%" stop-color="#040710" stop-opacity="0.32" />
-      <stop offset="63%" stop-color="#040710" stop-opacity="0.76" />
-      <stop offset="68%" stop-color="#040710" stop-opacity="0.94" />
-      <stop offset="74%" stop-color="#040710" stop-opacity="1" />
+      <stop offset="44%" stop-color="#040710" stop-opacity="0" />
+      <stop offset="54%" stop-color="#040710" stop-opacity="0.32" />
+      <stop offset="61%" stop-color="#040710" stop-opacity="0.76" />
+      <stop offset="67%" stop-color="#040710" stop-opacity="0.94" />
+      <stop offset="73%" stop-color="#040710" stop-opacity="1" />
       <stop offset="100%" stop-color="#040710" stop-opacity="1" />
     </linearGradient>
 
-    <!-- Soft Electric Royal Blue (#0843E8) edge glow (far-left — matched to new UTSD logo stars) -->
+    <!-- Soft Electric Royal Blue (#0843E8) edge glow (far-left — matched to UTSD logo stars) -->
     <radialGradient id="blue-glow"
                     gradientUnits="userSpaceOnUse"
-                    cx="0" cy="810" r="460"
-                    fx="0" fy="810">
+                    cx="0" cy="720" r="520"
+                    fx="0" fy="720">
       <stop offset="0%" stop-color="#0843E8" stop-opacity="0.68" />
       <stop offset="38%" stop-color="#0843E8" stop-opacity="0.34" />
       <stop offset="72%" stop-color="#0843E8" stop-opacity="0.09" />
       <stop offset="100%" stop-color="#0843E8" stop-opacity="0" />
     </radialGradient>
 
-    <!-- Soft Champagne Beige/Gold (#FBE090) edge glow (far-right — matched to new UTSD logo ring) -->
+    <!-- Soft Champagne Beige/Gold (#FBE090) edge glow (far-right — matched to UTSD logo ring) -->
     <radialGradient id="red-glow"
                     gradientUnits="userSpaceOnUse"
-                    cx="1600" cy="810" r="460"
-                    fx="1600" fy="810">
+                    cx="1920" cy="720" r="520"
+                    fx="1920" fy="720">
       <stop offset="0%" stop-color="#FBE090" stop-opacity="0.34" />
       <stop offset="38%" stop-color="#FBE090" stop-opacity="0.16" />
       <stop offset="72%" stop-color="#FBE090" stop-opacity="0.04" />
@@ -46,30 +46,30 @@
 
     <!-- Clip region for subtle bottom-corner diagonal speed-accent lines (inside 28px frame & dark scrim) -->
     <clipPath id="scrim-bottom-corners">
-      <rect x="29" y="880" width="440" height="291" />
-      <rect x="1131" y="880" width="440" height="291" />
+      <rect x="29" y="790" width="520" height="261" />
+      <rect x="1371" y="790" width="520" height="261" />
     </clipPath>
 
     <!-- Smooth inward fade gradients so diagonal speed-accent lines never end abruptly mid-air -->
-    <linearGradient id="speed-fade-left" x1="29" y1="0" x2="430" y2="0" gradientUnits="userSpaceOnUse">
+    <linearGradient id="speed-fade-left" x1="29" y1="0" x2="500" y2="0" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.045" />
       <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.032" />
       <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
     </linearGradient>
-    <linearGradient id="speed-fade-right" x1="1571" y1="0" x2="1170" y2="0" gradientUnits="userSpaceOnUse">
+    <linearGradient id="speed-fade-right" x1="1891" y1="0" x2="1420" y2="0" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.045" />
       <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.032" />
       <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
     </linearGradient>
 
-    <!-- Circular clip safeguard for the official UTSD league crest (removes black corners if RGB input is passed) -->
+    <!-- Circular clip safeguard for the official UTSD league crest -->
     <clipPath id="utsd-logo-clip">
-      <circle cx="136" cy="136" r="55.5" />
+      <circle cx="130" cy="122" r="51.5" />
     </clipPath>
 
-    <!-- Clip region for the visible editorial photo window (bottom-scrim is 100% opaque at y=888) -->
+    <!-- Clip region for the visible editorial photo window (bottom-scrim is 100% opaque at y=788.4) -->
     <clipPath id="bg-photo-clip">
-      <rect x="0" y="0" width="1600" height="900" />
+      <rect x="0" y="0" width="1920" height="820" />
     </clipPath>
 
     <!-- Subtle editorial drop shadow for free-floating score & crests -->
@@ -94,8 +94,8 @@
     </symbol>
   </defs>
 
-  <!-- 1. BACKGROUND PHOTO (full-bleed 4:3 cover crop) -->
-  <rect x="0" y="0" width="1600" height="1200" fill="#040710" />
+  <!-- 1. BACKGROUND PHOTO (full-bleed 16:9 widescreen cover crop) -->
+  <rect x="0" y="0" width="1920" height="1080" fill="#040710" />
   <g clip-path="url(#bg-photo-clip)">
     <image id="bg-photo"
            x="{{BG_X}}" y="{{BG_Y}}"
@@ -105,141 +105,140 @@
   </g>
 
   <!-- Subtle global photo-dimming + top legibility vignette -->
-  <rect x="0" y="0" width="1600" height="1200" fill="#040710" fill-opacity="0.16" />
-  <rect x="0" y="0" width="1600" height="1200" fill="url(#top-vignette)" />
+  <rect x="0" y="0" width="1920" height="1080" fill="#040710" fill-opacity="0.16" />
+  <rect x="0" y="0" width="1920" height="1080" fill="url(#top-vignette)" />
 
   <!-- Smooth deep obsidian (#040710) bottom gradient scrim (NO watermark) -->
-  <rect x="0" y="0" width="1600" height="1200" fill="url(#bottom-scrim)" />
+  <rect x="0" y="0" width="1920" height="1080" fill="url(#bottom-scrim)" />
 
-  <!-- Editorial team-color edge glows (Royal Blue left / Crimson Red right) -->
-  <rect x="0" y="0" width="1600" height="1200" fill="url(#blue-glow)" />
-  <rect x="0" y="0" width="1600" height="1200" fill="url(#red-glow)" />
+  <!-- Editorial edge glows (Royal Blue left / Champagne Beige right) -->
+  <rect x="0" y="0" width="1920" height="1080" fill="url(#blue-glow)" />
+  <rect x="0" y="0" width="1920" height="1080" fill="url(#red-glow)" />
 
   <!-- Two ultra-subtle diagonal athletic speed-accent lines (white ~4% opacity fading inward, -14deg) -->
   <g clip-path="url(#scrim-bottom-corners)">
-    <rect x="-80" y="1084" width="560" height="22" fill="url(#speed-fade-left)" transform="rotate(-14 140 1095)" />
-    <rect x="1120" y="1102" width="560" height="22" fill="url(#speed-fade-right)" transform="rotate(-14 1480 1113)" />
+    <rect x="-80" y="968" width="640" height="20" fill="url(#speed-fade-left)" transform="rotate(-14 170 978)" />
+    <rect x="1360" y="984" width="640" height="20" fill="url(#speed-fade-right)" transform="rotate(-14 1750 994)" />
   </g>
 
   <!-- 2. TOP MASTHEAD BAR -->
   <g id="masthead">
     <!-- Top-Left: UTSD logo + thin separator + UTSD + SEASON • MATCHWEEK -->
     <image id="utsd-logo"
-           x="80" y="80"
-           width="112" height="112"
+           x="78" y="70"
+           width="104" height="104"
            clip-path="url(#utsd-logo-clip)"
            preserveAspectRatio="xMidYMid meet"
            href="{{UTSD_LOGO_URI}}" />
 
-    <line x1="220" y1="96" x2="220" y2="176"
+    <line x1="208" y1="84" x2="208" y2="160"
           stroke="#FBE090" stroke-opacity="0.48" stroke-width="1.5" />
 
-    <text x="249" y="135"
+    <text x="236" y="121"
           font-family="Inter"
           font-weight="700"
-          font-size="38"
+          font-size="36"
           letter-spacing="1.6"
           fill="#FFFFFF">UTSD</text>
 
-    <text x="249" y="169"
+    <text x="236" y="153"
           font-family="Inter"
           font-weight="600"
-          font-size="22"
-          letter-spacing="2.8"
+          font-size="21"
+          letter-spacing="2.6"
           fill="#FAF8E1"
           fill-opacity="0.80">{{SEASON}}  •  {{MATCHWEEK}}</text>
 
     <!-- Top-Right: Clean dark-backed FIM DE JOGO lockup + slanted Champagne Beige (#FBE090) bar (skewX(-12)) -->
     <g id="status-tag">
-      <!-- Dark obsidian backing flush with the slanted right-hand accent bar -->
-      <polygon points="1220,101 1511.65,101 1496.35,173 1220,173"
+      <polygon points="1552,88 1833.73,88 1819.27,156 1552,156"
                fill="#040710" fill-opacity="0.90" />
 
-      <text x="1362" y="153"
+      <text x="1690" y="138"
             text-anchor="middle"
             font-family="Barlow Condensed"
             font-weight="800"
-            font-size="48"
+            font-size="46"
             letter-spacing="1.8"
             fill="#FFFFFF">FIM DE JOGO</text>
 
       <!-- Champagne Beige/Gold (#FBE090) athletic slanted bar (skewX(-12) parallelogram) -->
-      <g transform="translate(1512, 137) skewX(-12)">
-        <rect x="-8" y="-36" width="16" height="72" fill="#FBE090" />
+      <g transform="translate(1834, 122) skewX(-12)">
+        <rect x="-7.5" y="-34" width="15" height="68" fill="#FBE090" />
       </g>
     </g>
   </g>
 
-  <!-- 3. MONUMENTAL FREE-FLOATING SCORELINE -->
+  <!-- 3. MONUMENTAL FREE-FLOATING SCORELINE (centered at x=960, y=724) -->
   <g id="scoreboard">
     <!-- Left Team (Logo + right-aligned Name) -->
     <image id="team-a-logo"
-           x="93" y="714"
-           width="184" height="184"
+           x="176" y="636"
+           width="176" height="176"
            preserveAspectRatio="xMidYMid meet"
            filter="url(#score-shadow)"
            href="{{TEAM_A_LOGO_URI}}" />
 
     <text id="team-a-name"
-          x="558" y="827"
+          x="722" y="744"
           text-anchor="end"
           font-family="Barlow Condensed"
           font-weight="800"
-          font-size="58"
+          font-size="56"
           letter-spacing="1.4"
           fill="#FFFFFF">{{TEAM_A_NAME}}</text>
 
     <!-- Massive centered SCORE_A × SCORE_B -->
     <text id="score-a"
-          x="722" y="892"
+          x="884" y="805"
           text-anchor="end"
           font-family="Barlow Condensed"
           font-weight="800"
-          font-size="242"
+          font-size="228"
           fill="#FFFFFF"
           filter="url(#score-shadow)">{{SCORE_A}}</text>
 
-    <!-- Crisp geometric × centered strictly at (800, 806) in Champagne Beige (#FBE090) -->
+    <!-- Crisp geometric × centered strictly at (960, 724) in Champagne Beige (#FBE090) -->
     <g id="score-divider-x"
-       transform="translate(800, 806)"
+       transform="translate(960, 724)"
        stroke="#FBE090"
        stroke-width="6.5"
        stroke-linecap="square">
-      <line x1="-21" y1="-21" x2="21" y2="21" />
-      <line x1="21" y1="-21" x2="-21" y2="21" />
+      <line x1="-20" y1="-20" x2="20" y2="20" />
+      <line x1="20" y1="-20" x2="-20" y2="20" />
     </g>
 
     <text id="score-b"
-          x="878" y="892"
+          x="1036" y="805"
           text-anchor="start"
           font-family="Barlow Condensed"
           font-weight="800"
-          font-size="242"
+          font-size="228"
           fill="#FFFFFF"
           filter="url(#score-shadow)">{{SCORE_B}}</text>
 
     <!-- Right Team (left-aligned Name + Logo) -->
     <text id="team-b-name"
-          x="1042" y="827"
+          x="1198" y="744"
           text-anchor="start"
           font-family="Barlow Condensed"
           font-weight="800"
-          font-size="58"
+          font-size="56"
           letter-spacing="1.4"
           fill="#FFFFFF">{{TEAM_B_NAME}}</text>
 
     <image id="team-b-logo"
-           x="1323" y="714"
-           width="184" height="184"
+           x="1568" y="636"
+           width="176" height="176"
            preserveAspectRatio="xMidYMid meet"
            filter="url(#score-shadow)"
            href="{{TEAM_B_LOGO_URI}}" />
 
     <!-- Centered slanted Royal Blue (#0843E8) & Champagne Beige (#FBE090) split divider bar (skewX(-14)) -->
-    <g id="split-accent-bar" transform="translate(800, 937.5) skewX(-14)">
+    <g id="split-accent-bar" transform="translate(960, 848.5) skewX(-14)">
       <!-- Left half slightly overlaps 0.5px beneath right edge to prevent subpixel seam bleed -->
-      <rect x="-231" y="-5.5" width="231.5" height="11" fill="#0843E8" />
-      <rect x="0" y="-5.5" width="231" height="11" fill="#FBE090" />
+      <rect x="-240" y="-5.5" width="240.5" height="11" fill="#0843E8" />
+      <rect x="0" y="-5.5" width="240" height="11" fill="#FBE090" />
     </g>
   </g>
 
@@ -251,7 +250,7 @@
   <!-- 5. CRISP 1PX INNER EDITORIAL BORDER FRAME (inset 28px, white 14% opacity) -->
   <rect id="inner-frame"
         x="28.5" y="28.5"
-        width="1543" height="1143"
+        width="1863" height="1023"
         fill="none"
         stroke="#FFFFFF"
         stroke-opacity="0.14"

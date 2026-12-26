@@ -31,29 +31,31 @@ const MIME_BY_EXT = Object.freeze({
 
 const UTSD_TEMPLATE_FILE = path.join(TEMPLATES_DIR, 'utsd.svg');
 
-// UTSD editorial styling (Beige/Gold #FBE090 & Royal Blue #0843E8).
+// UTSD editorial styling (1920x1080 16:9 · Beige/Gold #FBE090 & Royal Blue #0843E8).
 const UTSD_CONFIG = Object.freeze({
   templateFile: UTSD_TEMPLATE_FILE,
   logoPlaceholder: '{{UTSD_LOGO_URI}}',
   defaultSeason: 'TEMPORADA 8',
   minuteColor: '#FBE090',
   minuteWeight: 600,
-  teamNameAnchorA: { x: 558, y: 827 },
-  teamNameAnchorB: { x: 1042, y: 827 },
-  teamNameCenterY: 806,
-  teamNameAvailWidth: 248,
-  scoreExtraOffsetStep: 58,
-  scorerFirstY: [1022, 1004, 1000, 996, 988, 982],
-  scorerStep: [0, 50, 50, 44, 36, 31],
-  scorerSafeTop: 978,
-  scorerSafeBottom: 1144,
+  teamNameAnchorA: { x: 722, y: 744 },
+  teamNameAnchorB: { x: 1198, y: 744 },
+  teamNameCenterY: 724,
+  teamNameAvailWidth: 330,
+  teamNameBaseFontSize: 56,
+  scoreExtraOffsetStep: 54,
+  spineCenterX: 960,
+  scorerFirstY: [934, 914, 900, 894, 890, 886],
+  scorerStep: [0, 44, 42, 36, 31, 26.5],
+  scorerSafeTop: 882,
+  scorerSafeBottom: 1028,
   minuteBaseWidth: 38,
 });
 
-// Visible editorial photo window (bottom-scrim is 100% opaque at y=888).
-const BG_FRAME_W = 1600;
-const BG_FRAME_H = 900;
-const BG_FOCUS_Y = 0.22;
+// Visible editorial photo window (bottom-scrim is 100% opaque at y=788.4).
+const BG_FRAME_W = 1920;
+const BG_FRAME_H = 820;
+const BG_FOCUS_Y = 0.20;
 
 // Strict single-concurrency render queue prevents parallel native Resvg spikes (OOM protection).
 let renderChain = Promise.resolve();
@@ -399,9 +401,9 @@ async function fetchImageAsDataUri(imageUrl, opts = {}) {
 function getScorerLayout(maxRows, cfg) {
   if (maxRows <= 0) return null;
   if (maxRows <= 6) {
-    const fontSizes = [25, 25, 25, 23, 21, 19];
-    const ballSizes = [26, 26, 26, 24, 22, 20];
-    const spinePads = [20, 18, 18, 16, 14, 12];
+    const fontSizes = [24, 24, 23, 21, 19, 17];
+    const ballSizes = [25, 25, 24, 22, 20, 18];
+    const spinePads = [18, 16, 15, 14, 12, 11];
     const idx = maxRows - 1;
     return {
       firstY: cfg.scorerFirstY[idx],
@@ -413,8 +415,8 @@ function getScorerLayout(maxRows, cfg) {
   }
 
   const step = (cfg.scorerSafeBottom - cfg.scorerSafeTop) / (maxRows - 1);
-  const fontSize = Math.max(12, Math.min(18, Math.round(step * 0.66)));
-  const ballSize = Math.max(13, Math.min(19, fontSize + 1));
+  const fontSize = Math.max(11, Math.min(16, Math.round(step * 0.66)));
+  const ballSize = Math.max(12, Math.min(17, fontSize + 1));
   const spinePad = Math.max(8, Math.round(ballSize * 0.55));
   return { firstY: cfg.scorerSafeTop, step, fontSize, ballSize, spinePad };
 }
@@ -441,26 +443,27 @@ function buildScorersSvgRows(scorersA = [], scorersB = []) {
   const spineY1 = Math.round(firstY - spinePad);
   const spineY2 = Math.round(lastY + spinePad);
 
+  const spineX = cfg.spineCenterX;
   const spineToBallGap = 43;
   const ballToMinuteGap = 17;
   const minuteToNameGap = 28;
 
-  const leftBallX = 800 - spineToBallGap - ballSize;
+  const leftBallX = spineX - spineToBallGap - ballSize;
   const leftMinX = leftBallX - ballToMinuteGap;
   const leftMinColW = getMinuteColumnWidth(scorersA, fontSize, cfg.minuteBaseWidth);
   const leftNameX = leftMinX - leftMinColW - minuteToNameGap;
 
-  const rightBallX = 800 + spineToBallGap;
+  const rightBallX = spineX + spineToBallGap;
   const rightMinX = rightBallX + ballSize + ballToMinuteGap;
   const rightMinColW = getMinuteColumnWidth(scorersB, fontSize, cfg.minuteBaseWidth);
   const rightNameX = rightMinX + rightMinColW + minuteToNameGap;
 
   const textBaselineOffset = fontSize * 0.36;
-  const maxLeftNameWidth = leftNameX - 64;
-  const maxRightNameWidth = 1536 - rightNameX;
+  const maxLeftNameWidth = leftNameX - 72;
+  const maxRightNameWidth = 1848 - rightNameX;
 
   const parts = [
-    `<line id="scorers-spine" x1="800.5" y1="${spineY1}" x2="800.5" y2="${spineY2}" stroke="#FFFFFF" stroke-opacity="0.20" stroke-width="1" />`,
+    `<line id="scorers-spine" x1="${spineX + 0.5}" y1="${spineY1}" x2="${spineX + 0.5}" y2="${spineY2}" stroke="#FFFFFF" stroke-opacity="0.20" stroke-width="1" />`,
   ];
 
   for (let i = 0; i < maxRows; i += 1) {
@@ -528,11 +531,15 @@ function estimateBarlowNameWidth(text) {
 
 function computeTeamNameMetrics(teamName, score, cfg) {
   const name = String(teamName ?? '').trim().toUpperCase();
+  const baseFontSize = cfg.teamNameBaseFontSize;
   const digits = String(score ?? 0).trim().length;
   const scoreExtraOffset = Math.max(0, digits - 1) * cfg.scoreExtraOffsetStep;
   const availWidth = Math.max(140, cfg.teamNameAvailWidth - scoreExtraOffset);
-  const estWidth = estimateBarlowNameWidth(name);
-  const fontSize = estWidth > availWidth ? Math.max(30, Math.floor((availWidth / estWidth) * 58)) : 58;
+  const estWidth = estimateBarlowNameWidth(name) * (baseFontSize / 58);
+  const fontSize =
+    estWidth > availWidth
+      ? Math.max(30, Math.floor((availWidth / estWidth) * baseFontSize))
+      : baseFontSize;
   const yOffset = cfg.teamNameCenterY + fontSize * 0.36;
   return {
     name,
@@ -576,20 +583,21 @@ async function buildFullTimeSvg(options) {
 
   const metricsA = computeTeamNameMetrics(teamA.name, scoreA, cfg);
   const metricsB = computeTeamNameMetrics(teamB.name, scoreB, cfg);
+  const baseFontSize = cfg.teamNameBaseFontSize;
 
   let svg = getTemplate();
 
-  if (metricsA.fontSize !== 58 || metricsA.scoreExtraOffset > 0) {
+  if (metricsA.fontSize !== baseFontSize || metricsA.scoreExtraOffset > 0) {
     const { x, y } = cfg.teamNameAnchorA;
     svg = svg.replace(
-      new RegExp(`(<text id="team-a-name"[\\s\\S]*?)x="${x}" y="${y}"([\\s\\S]*?)font-size="58"`),
+      new RegExp(`(<text id="team-a-name"[\\s\\S]*?)x="${x}" y="${y}"([\\s\\S]*?)font-size="${baseFontSize}"`),
       `$1x="${x - metricsA.scoreExtraOffset}" y="${metricsA.y}"$2font-size="${metricsA.fontSize}"`
     );
   }
-  if (metricsB.fontSize !== 58 || metricsB.scoreExtraOffset > 0) {
+  if (metricsB.fontSize !== baseFontSize || metricsB.scoreExtraOffset > 0) {
     const { x, y } = cfg.teamNameAnchorB;
     svg = svg.replace(
-      new RegExp(`(<text id="team-b-name"[\\s\\S]*?)x="${x}" y="${y}"([\\s\\S]*?)font-size="58"`),
+      new RegExp(`(<text id="team-b-name"[\\s\\S]*?)x="${x}" y="${y}"([\\s\\S]*?)font-size="${baseFontSize}"`),
       `$1x="${x + metricsB.scoreExtraOffset}" y="${metricsB.y}"$2font-size="${metricsB.fontSize}"`
     );
   }
@@ -626,7 +634,7 @@ async function buildFullTimeSvg(options) {
 }
 
 /**
- * Generates a crisp 1600x1200 PNG Buffer and/or standalone SVG string using a
+ * Generates a crisp 1920x1080 PNG Buffer and/or standalone SVG string using a
  * single-concurrency queue so peak RAM stays flat even on tiny containers.
  */
 async function renderPoster(options, formato = 'png') {
@@ -646,7 +654,7 @@ async function renderPoster(options, formato = 'png') {
         const Resvg = getResvg();
         const fontFiles = options.fontFiles || DEFAULT_FONT_FILES;
         resvg = new Resvg(svg, {
-          fitTo: { mode: 'width', value: 1600 },
+          fitTo: { mode: 'width', value: 1920 },
           font: {
             fontFiles,
             loadSystemFonts: false, // Never index OS fonts (saves huge RAM)
