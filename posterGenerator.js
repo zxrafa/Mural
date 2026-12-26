@@ -50,6 +50,11 @@ const UTSD_CONFIG = Object.freeze({
   minuteBaseWidth: 38,
 });
 
+// Visible editorial photo window (bottom-scrim is 100% opaque at y=888).
+const BG_FRAME_W = 1600;
+const BG_FRAME_H = 900;
+const BG_FOCUS_Y = 0.22;
+
 // Strict single-concurrency render queue prevents parallel native Resvg spikes (OOM protection).
 let renderChain = Promise.resolve();
 function runSerialized(task) {
@@ -178,15 +183,126 @@ function buildDiscordJpegProxyUrl(imageUrl) {
   }
 }
 
-function loadLocalImageAsDataUri(filePath) {
+/**
+ * Parses PNG/GIF/JPEG pixel dimensions directly from header bytes (zero dependencies, zero RAM overhead).
+ */
+function getImageDimensions(buf) {
+  if (!buf || buf.length < 10) return null;
+
+  // PNG: 89 50 4E 47 (IHDR width/height at offset 16/20, big-endian uint32)
+  if (
+    buf.length >= 24 &&
+    buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47
+  ) {
+    const width = buf.readUInt32BE(16);
+    const height = buf.readUInt32BE(20);
+    return Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0
+      ? { width, height }
+      : null;
+  }
+
+  // GIF: GIF8 (width/height at offset 6/8, little-endian uint16)
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) {
+    const width = buf.readUInt16LE(6);
+    const height = buf.readUInt16LE(8);
+    return Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0
+      ? { width, height }
+      : null;
+  }
+
+  // JPEG: FF D8 FF -> scan markers for SOF0..SOF15 (excluding DHT=C4, JPG=C8, DAC=CC)
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    let offset = 2;
+    while (offset < buf.length) {
+      if (buf[offset] !== 0xff) {
+        offset += 1;
+        continue;
+      }
+      while (offset < buf.length && buf[offset] === 0xff) {
+        offset += 1;
+      }
+      if (offset >= buf.length) break;
+      const marker = buf[offset];
+      offset += 1;
+
+      if (marker === 0xd9 || marker === 0xda) break; // EOI / SOS
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue; // standalone
+
+      if (offset + 2 > buf.length) break;
+      const len = buf.readUInt16BE(offset);
+      if (len < 2 || offset + len > buf.length) break;
+
+      if (
+        marker >= 0xc0 &&
+        marker <= 0xcf &&
+        marker !== 0xc4 &&
+        marker !== 0xc8 &&
+        marker !== 0xcc
+      ) {
+        if (offset + 7 > buf.length) break;
+        const height = buf.readUInt16BE(offset + 3);
+        const width = buf.readUInt16BE(offset + 5);
+        return Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0
+          ? { width, height }
+          : null;
+      }
+
+      offset += len;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Computes exact undistorted cover-crop geometry for an image inside targetW x targetH,
+ * biased slightly toward the top (focusY = 0.22) so faces/heads stay clear of the lower scoreboard.
+ */
+function computeCoverCropRect(
+  imgW,
+  imgH,
+  targetW = BG_FRAME_W,
+  targetH = BG_FRAME_H,
+  focusY = BG_FOCUS_Y
+) {
+  if (!imgW || !imgH || imgW <= 0 || imgH <= 0) {
+    return {
+      x: 0,
+      y: 0,
+      width: targetW,
+      height: targetH,
+      preserveAspectRatio: 'xMidYMid slice',
+    };
+  }
+  const scale = Math.max(targetW / imgW, targetH / imgH);
+  const drawW = imgW * scale;
+  const drawH = imgH * scale;
+  const x = (targetW - drawW) / 2;
+  const y = -(drawH - targetH) * focusY;
+  return {
+    x: Number(x.toFixed(2)),
+    y: Number(y.toFixed(2)),
+    width: Number(drawW.toFixed(2)),
+    height: Number(drawH.toFixed(2)),
+    preserveAspectRatio: 'none',
+  };
+}
+
+function loadLocalImagePayload(filePath) {
   const ext = path.extname(filePath).toLowerCase();
   const fallbackMime = MIME_BY_EXT[ext] || null;
   let buf = fs.readFileSync(filePath);
   try {
-    return validateAndEncodeImage(buf, fallbackMime);
+    const dims = getImageDimensions(buf);
+    const dataUri = validateAndEncodeImage(buf, fallbackMime);
+    return { dataUri, width: dims?.width ?? null, height: dims?.height ?? null };
   } finally {
     buf = null;
   }
+}
+
+function loadLocalImageAsDataUri(filePath) {
+  return loadLocalImagePayload(filePath).dataUri;
 }
 
 async function downloadImageBuffer(url, timeoutMs, maxBytes) {
@@ -231,7 +347,7 @@ async function downloadImageBuffer(url, timeoutMs, maxBytes) {
   }
 }
 
-async function fetchImageAsDataUri(imageUrl, opts = {}) {
+async function fetchImagePayload(imageUrl, opts = {}) {
   const timeoutMs = opts.timeoutMs ?? 12_000;
   const maxMb = Number(process.env.MAX_BG_IMAGE_MB) || 8;
   const maxBytes = opts.maxBytes ?? maxMb * 1024 * 1024;
@@ -240,19 +356,26 @@ async function fetchImageAsDataUri(imageUrl, opts = {}) {
     throw new Error('Background image URL/path is required.');
   }
   if (imageUrl.startsWith('data:')) {
-    return imageUrl;
+    const commaIdx = imageUrl.indexOf(',');
+    let dims = null;
+    if (commaIdx !== -1 && imageUrl.slice(0, commaIdx).includes(';base64')) {
+      const sample = Buffer.from(imageUrl.slice(commaIdx + 1), 'base64');
+      dims = getImageDimensions(sample);
+    }
+    return { dataUri: imageUrl, width: dims?.width ?? null, height: dims?.height ?? null };
   }
   if (!/^https?:\/\//i.test(imageUrl)) {
-    return loadLocalImageAsDataUri(imageUrl);
+    return loadLocalImagePayload(imageUrl);
   }
 
   const proxyUrl = buildDiscordJpegProxyUrl(imageUrl);
   if (proxyUrl) {
     try {
       let { buf, fallbackMime } = await downloadImageBuffer(proxyUrl, timeoutMs, maxBytes);
-      const uri = validateAndEncodeImage(buf, fallbackMime);
+      const dims = getImageDimensions(buf);
+      const dataUri = validateAndEncodeImage(buf, fallbackMime);
       buf = null;
-      return uri;
+      return { dataUri, width: dims?.width ?? null, height: dims?.height ?? null };
     } catch {
       // Fall back to original URL if Discord media proxy fails or is unavailable
     }
@@ -260,10 +383,17 @@ async function fetchImageAsDataUri(imageUrl, opts = {}) {
 
   let { buf, fallbackMime } = await downloadImageBuffer(imageUrl, timeoutMs, maxBytes);
   try {
-    return validateAndEncodeImage(buf, fallbackMime);
+    const dims = getImageDimensions(buf);
+    const dataUri = validateAndEncodeImage(buf, fallbackMime);
+    return { dataUri, width: dims?.width ?? null, height: dims?.height ?? null };
   } finally {
     buf = null;
   }
+}
+
+async function fetchImageAsDataUri(imageUrl, opts = {}) {
+  const { dataUri } = await fetchImagePayload(imageUrl, opts);
+  return dataUri;
 }
 
 function getScorerLayout(maxRows, cfg) {
@@ -438,7 +568,8 @@ async function buildFullTimeSvg(options) {
   } = options;
 
   // Fetch/read sequentially to avoid holding multiple large buffers simultaneously.
-  let bgDataUri = await fetchImageAsDataUri(bgImageUrl);
+  let bgPayload = await fetchImagePayload(bgImageUrl);
+  const bgCrop = computeCoverCropRect(bgPayload.width, bgPayload.height);
   let teamALogoUri = await fetchImageAsDataUri(teamA.logoPath);
   let teamBLogoUri = await fetchImageAsDataUri(teamB.logoPath);
   let leagueLogoUri = await fetchImageAsDataUri(leagueLogoPath);
@@ -464,7 +595,12 @@ async function buildFullTimeSvg(options) {
   }
 
   const replacements = {
-    '{{BG_IMAGE_URI}}': escapeXml(bgDataUri),
+    '{{BG_X}}': String(bgCrop.x),
+    '{{BG_Y}}': String(bgCrop.y),
+    '{{BG_WIDTH}}': String(bgCrop.width),
+    '{{BG_HEIGHT}}': String(bgCrop.height),
+    '{{BG_PAR}}': bgCrop.preserveAspectRatio,
+    '{{BG_IMAGE_URI}}': escapeXml(bgPayload.dataUri),
     [cfg.logoPlaceholder]: escapeXml(leagueLogoUri),
     '{{SEASON}}': escapeXml(String(season).trim().toUpperCase()),
     '{{MATCHWEEK}}': escapeXml(String(matchweek).trim().toUpperCase()),
@@ -477,7 +613,7 @@ async function buildFullTimeSvg(options) {
     '{{SCORERS_SVG_ROWS}}': buildScorersSvgRows(scorersA, scorersB),
   };
 
-  bgDataUri = null;
+  bgPayload = null;
   teamALogoUri = null;
   teamBLogoUri = null;
   leagueLogoUri = null;
@@ -547,6 +683,8 @@ module.exports = {
   fetchImageAsDataUri,
   detectImageMime,
   validateAndEncodeImage,
+  getImageDimensions,
+  computeCoverCropRect,
   buildDiscordJpegProxyUrl,
   escapeXml,
   formatMinute,

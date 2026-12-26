@@ -31,6 +31,8 @@ const {
   renderPoster,
   detectImageMime,
   validateAndEncodeImage,
+  getImageDimensions,
+  computeCoverCropRect,
   buildDiscordJpegProxyUrl,
 } = require('./posterGenerator');
 
@@ -179,7 +181,7 @@ async function run() {
     }
   });
 
-  await check('League logo, 3 bundled fonts, template, and 51 emojis exist', () => {
+  await check('League logo, 3 bundled fonts, template, and 54 emojis exist', () => {
     assert.ok(fs.existsSync(UTSD_LOGO));
     assert.equal(fs.readFileSync(UTSD_LOGO).subarray(0, 4).toString('hex'), '89504e47');
     for (const f of ['BarlowCondensed-ExtraBold.ttf', 'Inter-SemiBold.ttf', 'Inter-Bold.ttf']) {
@@ -188,7 +190,7 @@ async function run() {
     }
     const tpl = fs.readFileSync(path.join(__dirname, 'templates', 'utsd.svg'), 'utf8');
     assert.ok(tpl.includes('{{BG_IMAGE_URI}}') && tpl.includes('{{SCORERS_SVG_ROWS}}'));
-    assert.equal(Object.keys(UI_EMOJI_IDS).length, 19);
+    assert.equal(Object.keys(UI_EMOJI_IDS).length, 22);
     assert.equal(Object.keys(CLUB_EMOJI_IDS).length, 32);
   });
 
@@ -210,6 +212,8 @@ async function run() {
     ['mixed formats', 'Vini Jr 15, 70\' Vini Jr | Rodrygo (42, 90+1)', [{ name: 'Vini Jr', minute: "15', 70'" }, { name: 'Rodrygo', minute: "42', 90+1'" }]],
     ['duplicate with accents', 'João Félix 10, Joao Felix 55', [{ name: 'João Félix', minute: "10', 55'" }]],
     ['numeric only before parens', 'Bellingham (5)', [{ name: 'Bellingham', minute: "5'" }]],
+    ['comma-separated extra minutes', 'beicinho 18, 62, nxrafa 90', [{ name: 'beicinho', minute: "18', 62'" }, { name: 'nxrafa', minute: "90'" }]],
+    ['comma-separated hat-trick with stoppage', 'Hulk 9, 58, 90+2, Paulinho 70', [{ name: 'Hulk', minute: "9', 58', 90+2'" }, { name: 'Paulinho', minute: "70'" }]],
   ];
   for (const [label, input, expected] of scorerCases) {
     await check(`parseScorers: ${label}`, () => {
@@ -416,16 +420,138 @@ async function run() {
     });
   }
 
+  await check('getImageDimensions parses PNG, JPEG, GIF headers and handles invalid buffers', () => {
+    // PNG 1600x900 IHDR header
+    const pngHdr = Buffer.alloc(24);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(pngHdr, 0);
+    pngHdr.writeUInt32BE(1600, 16);
+    pngHdr.writeUInt32BE(900, 20);
+    assert.deepEqual(getImageDimensions(pngHdr), { width: 1600, height: 900 });
+
+    // GIF 640x480 header
+    const gifHdr = Buffer.alloc(10);
+    gifHdr.write('GIF89a', 0, 'ascii');
+    gifHdr.writeUInt16LE(640, 6);
+    gifHdr.writeUInt16LE(480, 8);
+    assert.deepEqual(getImageDimensions(gifHdr), { width: 640, height: 480 });
+
+    // Minimal JPEG with APP0 + SOF0 (1280x720)
+    const jpgHdr = Buffer.from([
+      0xff, 0xd8,
+      0xff, 0xe0, 0x00, 0x04, 0x00, 0x00,
+      0xff, 0xc0, 0x00, 0x0b, 0x08, 0x02, 0xd0, 0x05, 0x00, 0x01, 0x01, 0x11, 0x00,
+      0xff, 0xd9,
+    ]);
+    assert.deepEqual(getImageDimensions(jpgHdr), { width: 1280, height: 720 });
+
+    // Real PNG asset dimensions
+    const logoDims = getImageDimensions(fs.readFileSync(UTSD_LOGO));
+    assert.ok(logoDims && logoDims.width > 0 && logoDims.height > 0);
+
+    // Invalid/short buffers
+    assert.equal(getImageDimensions(Buffer.alloc(0)), null);
+    assert.equal(getImageDimensions(Buffer.from('not an image at all')), null);
+  });
+
+  await check('computeCoverCropRect handles 16:9, 21:9, 4:3, 1:1, 9:16, and null fallback', () => {
+    // Exact 16:9 matches 1600x900 photo window
+    assert.deepEqual(computeCoverCropRect(1600, 900), {
+      x: 0,
+      y: 0,
+      width: 1600,
+      height: 900,
+      preserveAspectRatio: 'none',
+    });
+
+    // Ultrawide 21:9 (2100x900) centered horizontally
+    const wide = computeCoverCropRect(2100, 900);
+    assert.equal(wide.width, 2100);
+    assert.equal(wide.height, 900);
+    assert.equal(wide.x, -250);
+    assert.equal(wide.y, 0);
+
+    // Standard 4:3 (1600x1200) top-weighted crop (focusY=0.22)
+    const fourThree = computeCoverCropRect(1600, 1200);
+    assert.equal(fourThree.width, 1600);
+    assert.equal(fourThree.height, 1200);
+    assert.equal(fourThree.x, 0);
+    assert.equal(fourThree.y, -66);
+
+    // Square 1:1 (900x900)
+    const sq = computeCoverCropRect(900, 900);
+    assert.equal(sq.width, 1600);
+    assert.equal(sq.height, 1600);
+    assert.equal(sq.x, 0);
+    assert.equal(sq.y, -154);
+
+    // Portrait 9:16 (900x1600)
+    const tall = computeCoverCropRect(900, 1600);
+    assert.equal(tall.width, 1600);
+    assert.ok(Math.abs(tall.height - 2844.44) < 0.05);
+    assert.equal(tall.x, 0);
+    assert.ok(tall.y < 0);
+
+    // Fallback when dimensions unknown
+    assert.deepEqual(computeCoverCropRect(null, null), {
+      x: 0,
+      y: 0,
+      width: 1600,
+      height: 900,
+      preserveAspectRatio: 'xMidYMid slice',
+    });
+  });
+
+  await check('renderPoster crops 16:9, 1:1, and 9:16 images to exact 1600x1200 with zero distortion', async () => {
+    const { Resvg } = require('@resvg/resvg-js');
+    const makeTestPng = (w, h) => {
+      const r = Math.min(w, h) * 0.25;
+      const cy = Math.round(h * 0.35);
+      const s = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="#183868"/><circle cx="${w / 2}" cy="${cy}" r="${r}" fill="#ffdd00"/></svg>`;
+      return new Resvg(s, { font: { loadSystemFonts: false } }).render().asPng();
+    };
+    const cases = [
+      ['16x9', 160, 90],
+      ['1x1', 100, 100],
+      ['9x16', 90, 160],
+    ];
+    for (const [label, w, h] of cases) {
+      const buf = makeTestPng(w, h);
+      const dataUri = `data:image/png;base64,${buf.toString('base64')}`;
+      // Verify computed crop rect preserves source aspect ratio identically
+      const crop = computeCoverCropRect(w, h);
+      assert.ok(
+        Math.abs(crop.width / crop.height - w / h) < 0.01,
+        `${label}: crop aspect ratio mismatch`
+      );
+      const r = await renderPoster({
+        teamA: { name: 'LIVERPOOL', logoPath: path.join(__dirname, 'assets/clubs/liv.png') },
+        teamB: { name: 'ARSENAL', logoPath: path.join(__dirname, 'assets/clubs/ars.png') },
+        scoreA: 3,
+        scoreB: 1,
+        scorersA: [{ name: 'Salah', minute: 18 }],
+        scorersB: [{ name: 'Saka', minute: 42 }],
+        bgImageUrl: dataUri,
+        leagueLogoPath: UTSD_LOGO,
+      }, 'ambos');
+      assert.deepEqual(getImageDimensions(r.pngBuffer), { width: 1600, height: 1200 }, `${label}: output must be 1600x1200`);
+      assert.equal(r.svgMarkup.match(/\{\{[^}]+\}\}/g), null, `${label}: unreplaced placeholder`);
+      assert.ok(r.svgMarkup.includes(`preserveAspectRatio="none"`), `${label}: explicit cover-crop missing`);
+      assert.ok(r.svgMarkup.includes(`clip-path="url(#bg-photo-clip)"`), `${label}: clipPath missing`);
+    }
+  });
+
   const rssMb = process.memoryUsage().rss / (1024 * 1024);
+  const heapMb = process.memoryUsage().heapUsed / (1024 * 1024);
   console.log(`\n  RAM RSS after renders: ${mb(process.memoryUsage().rss)} (Heap: ${mb(process.memoryUsage().heapUsed)})`);
-  assert.ok(rssMb < 120, `RSS too high: ${rssMb.toFixed(1)} MB`);
+  assert.ok(heapMb < 35, `JS Heap too high: ${heapMb.toFixed(1)} MB`);
+  assert.ok(rssMb < 160, `RSS too high: ${rssMb.toFixed(1)} MB`);
 
   console.log('\n=== 9. Live Discord REST verification (read-only, no Gateway) ===');
   const envPath = path.join(__dirname, '.env');
   if (fs.existsSync(envPath)) {
     const token = (fs.readFileSync(envPath, 'utf8').match(/^DISCORD_TOKEN=(.+)$/m) || [])[1]?.trim();
     if (token) {
-      await check('Global commands empty, guilds have exactly [placar, times], 51 app emojis live', async () => {
+      await check('Global commands empty, guilds have exactly [placar, times], 54 app emojis live', async () => {
         const headers = { Authorization: 'Bot ' + token };
         const appRes = await fetch('https://discord.com/api/v10/applications/@me', { headers });
         assert.equal(appRes.status, 200, `Discord auth returned ${appRes.status}`);

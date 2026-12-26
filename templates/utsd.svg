@@ -67,6 +67,11 @@
       <circle cx="136" cy="136" r="55.5" />
     </clipPath>
 
+    <!-- Clip region for the visible editorial photo window (bottom-scrim is 100% opaque at y=888) -->
+    <clipPath id="bg-photo-clip">
+      <rect x="0" y="0" width="1600" height="900" />
+    </clipPath>
+
     <!-- Subtle editorial drop shadow for free-floating score & crests -->
     <filter id="score-shadow" x="-15%" y="-15%" width="130%" height="130%">
       <feDropShadow dx="0" dy="6" stdDeviation="12" flood-color="#000000" flood-opacity="0.45" />
@@ -91,11 +96,13 @@
 
   <!-- 1. BACKGROUND PHOTO (full-bleed 4:3 cover crop) -->
   <rect x="0" y="0" width="1600" height="1200" fill="#040710" />
-  <image id="bg-photo"
-         x="0" y="0"
-         width="1600" height="1200"
-         preserveAspectRatio="xMidYMid slice"
-         href="{{BG_IMAGE_URI}}" />
+  <g clip-path="url(#bg-photo-clip)">
+    <image id="bg-photo"
+           x="{{BG_X}}" y="{{BG_Y}}"
+           width="{{BG_WIDTH}}" height="{{BG_HEIGHT}}"
+           preserveAspectRatio="{{BG_PAR}}"
+           href="{{BG_IMAGE_URI}}" />
+  </g>
 
   <!-- Subtle global photo-dimming + top legibility vignette -->
   <rect x="0" y="0" width="1600" height="1200" fill="#040710" fill-opacity="0.16" />

@@ -112,11 +112,13 @@ function parseScorers(raw) {
   if (current.trim()) entries.push(current.trim());
 
   const grouped = new Map();
+  let lastKey = null;
   const addGoal = (name, mins) => {
     const cleanName = String(name ?? '').trim();
     if (!cleanName) return;
     const key = normalizeText(cleanName);
     if (!grouped.has(key)) grouped.set(key, { name: cleanName, minutes: [] });
+    lastKey = key;
     const target = grouped.get(key);
     for (const min of mins) {
       const cleanMin = String(min ?? '').replace(/'/g, '').trim();
@@ -125,6 +127,15 @@ function parseScorers(raw) {
   };
 
   for (const entry of entries) {
+    const onlyMinutesMatch = entry.match(/^\(?\s*(?:\d+(?:\+\d+)?'?\s*)+\)?$/);
+    if (onlyMinutesMatch && lastKey && grouped.has(lastKey)) {
+      const target = grouped.get(lastKey);
+      const mins = entry.match(/\d+(?:\+\d+)?/g) || [];
+      for (const min of mins) {
+        if (min) target.minutes.push(min);
+      }
+      continue;
+    }
     const parenMatch = entry.match(/^(.+?)\s*\(([\d+\s',]+)\)$/);
     if (parenMatch) {
       addGoal(parenMatch[1], parenMatch[2].match(/\d+(?:\+\d+)?/g) || []);
