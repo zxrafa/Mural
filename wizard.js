@@ -32,6 +32,10 @@ const UTSD_LOGO_PATH = path.join(__dirname, 'assets', 'utsd-logo.png');
 const LEAGUES = Object.freeze(['Premier League', 'La Liga', 'Serie A TIM', 'Ligue 1']);
 const LEAGUE_SHORT = Object.freeze(['Premier', 'La Liga', 'Serie A', 'Ligue 1']);
 
+// Pré-indexação O(1) para evitar varreduras lineares a cada clique
+const CLUBS_BY_CODE = new Map(CLUBS.map((c) => [c.code, c]));
+const CLUBS_BY_LEAGUE = new Map(LEAGUES.map((lg) => [lg, CLUBS.filter((c) => c.league === lg)]));
+
 // Emojis personalizados criados diretamente no app Mural (Iconify + barra de progresso)
 const E = Object.freeze(
   Object.fromEntries(Object.entries(UI_EMOJI_IDS).map(([name, id]) => [name, `<:${name}:${id}>`]))
@@ -67,7 +71,7 @@ function slugifyTeam(name) {
 
 function getClub(code) {
   if (!code || code === '-') return null;
-  return CLUBS.find((c) => c.code === code) || null;
+  return CLUBS_BY_CODE.get(code) || null;
 }
 
 function getClubEmojiObject(club) {
@@ -387,7 +391,7 @@ function buildLeagueButtonsRow(stepActionPrefix, session) {
 
 function buildClubSelectMenu(action, session, selectedCode) {
   const activeLeague = LEAGUES[clampLeagueIdx(session.leagueIdx)];
-  const clubs = CLUBS.filter((c) => c.league === activeLeague);
+  const clubs = CLUBS_BY_LEAGUE.get(activeLeague) || [];
   return new ActionRowBuilder().addComponents(
     new StringSelectMenuBuilder()
       .setCustomId(encodeId(action, session))
@@ -644,7 +648,9 @@ function buildSvgFileView(fileName) {
   ];
 }
 
+let cachedClubsDirectoryView = null;
 function buildClubsDirectoryView() {
+  if (cachedClubsDirectoryView) return cachedClubsDirectoryView;
   const container = new ContainerBuilder()
     .setAccentColor(MURAL_CORAL)
     .addTextDisplayComponents(
@@ -657,7 +663,7 @@ function buildClubsDirectoryView() {
 
   for (let i = 0; i < LEAGUES.length; i += 1) {
     const league = LEAGUES[i];
-    const items = CLUBS.filter((c) => c.league === league)
+    const items = (CLUBS_BY_LEAGUE.get(league) || [])
       .map((c) => `${clubEmoji(c)} **${c.shortName}**`)
       .join('  ·  ');
 
@@ -670,7 +676,8 @@ function buildClubsDirectoryView() {
     }
   }
 
-  return [container];
+  cachedClubsDirectoryView = [container];
+  return cachedClubsDirectoryView;
 }
 
 function buildScoreModal(session) {

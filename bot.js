@@ -10,7 +10,9 @@ const {
   Client,
   Events,
   GatewayIntentBits,
+  InteractionContextType,
   Options,
+  PermissionFlagsBits,
   SlashCommandBuilder,
   AttachmentBuilder,
   MessageFlags,
@@ -58,6 +60,7 @@ const SESSIONS_FILE = path.join(__dirname, 'sessions.json');
 const SESSION_TTL_MS = 60 * 60 * 1000;
 const MAX_SESSIONS = 40;
 const sessions = new Map();
+let saveTimer = null;
 
 function loadSessions() {
   try {
@@ -74,12 +77,75 @@ function loadSessions() {
   }
 }
 
+function serializeSessions() {
+  return JSON.stringify(Object.fromEntries(sessions.entries()));
+}
+
 function saveSessions() {
-  try {
-    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(Object.fromEntries(sessions.entries())));
-  } catch {
-    // Ignora falha pontual de disco para não derrubar interação
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    fs.promises.writeFile(SESSIONS_FILE, serializeSessions()).catch(() => {});
+  }, 150);
+  saveTimer.unref?.();
+}
+
+function flushSessionsSync() {
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
   }
+  try {
+    fs.writeFileSync(SESSIONS_FILE, serializeSessions());
+  } catch {
+    // Ignora falha pontual ao encerrar
+  }
+}
+
+// Cache de 1 único slot (TTL 120s) para publicar instantaneamente sem re-renderizar o mesmo PNG
+const RENDER_CACHE_TTL_MS = 2 * 60 * 1000;
+let lastRenderCache = null;
+
+function sessionRenderSignature(session) {
+  return [
+    session.id,
+    session.photoUrl,
+    session.teamACode,
+    session.teamBCode,
+    session.scoreA,
+    session.scoreB,
+    session.rawGoalsA,
+    session.rawGoalsB,
+    session.season,
+    session.matchweek,
+  ].join('|');
+}
+
+function clearRenderCache(sessionId = null) {
+  if (!lastRenderCache) return;
+  if (sessionId && lastRenderCache.sessionId !== sessionId) return;
+  if (lastRenderCache.timer) clearTimeout(lastRenderCache.timer);
+  lastRenderCache = null;
+}
+
+function setRenderCache(session, pngBuffer) {
+  clearRenderCache();
+  const timer = setTimeout(() => {
+    lastRenderCache = null;
+  }, RENDER_CACHE_TTL_MS);
+  timer.unref?.();
+  lastRenderCache = {
+    sessionId: session.id,
+    key: sessionRenderSignature(session),
+    pngBuffer,
+    timer,
+  };
+}
+
+function getCachedRender(session) {
+  if (!lastRenderCache) return null;
+  if (lastRenderCache.key !== sessionRenderSignature(session)) return null;
+  return lastRenderCache.pngBuffer;
 }
 
 loadSessions();
@@ -153,15 +219,26 @@ function buildCommands() {
   const placar = new SlashCommandBuilder()
     .setName('placar')
     .setDescription('Cria o placar da UTSD passo a passo')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .setContexts(InteractionContextType.Guild)
     .addAttachmentOption((opt) =>
       opt.setName('foto').setDescription('Foto de fundo do jogo').setRequired(true)
     );
 
   const times = new SlashCommandBuilder()
     .setName('times')
-    .setDescription('Lista os 32 clubes disponíveis');
+    .setDescription('Lista os 32 clubes disponíveis')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .setContexts(InteractionContextType.Guild);
 
   return [placar.toJSON(), times.toJSON()];
+}
+
+function isAdminInteraction(interaction) {
+  return Boolean(
+    interaction.inGuild() &&
+      interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)
+  );
 }
 
 function formatRssMb() {
@@ -267,6 +344,23 @@ function expiredView() {
 
 client.on(Events.InteractionCreate, async (interaction) => {
   try {
+    // Bloqueio estrito: apenas Administradores podem usar comandos e interações do Mural
+    if (!isAdminInteraction(interaction)) {
+      const denied = {
+        components: buildInfoContainer(
+          E.m_shield,
+          'Apenas **Administradores** podem usar os comandos do Mural.'
+        ),
+        flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+      };
+      if (interaction.replied || interaction.deferred) {
+        await interaction.followUp(denied).catch(() => {});
+      } else {
+        await interaction.reply(denied).catch(() => {});
+      }
+      return;
+    }
+
     // ── Slash commands ──────────────────────────────────────────────────────
     if (interaction.isChatInputCommand()) {
       if (interaction.commandName === 'times') {
@@ -318,6 +412,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       if (parsed.action === 'ta') {
         session.teamACode = selected;
         session.step = 2;
+        clearRenderCache(session.id);
         saveSessions();
         await interaction.update({
           components: buildStep2View(session),
@@ -330,6 +425,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       if (parsed.action === 'tb') {
         session.teamBCode = selected;
         session.step = 3;
+        clearRenderCache(session.id);
         saveSessions();
         await interaction.update({
           components: buildStep3View(session),
@@ -415,6 +511,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         [session.teamACode, session.teamBCode] = [session.teamBCode, session.teamACode];
         [session.scoreA, session.scoreB] = [session.scoreB, session.scoreA];
         [session.rawGoalsA, session.rawGoalsB] = [session.rawGoalsB, session.rawGoalsA];
+        clearRenderCache(session.id);
         saveSessions();
         await interaction.update({
           components: buildStep3View(session),
@@ -432,6 +529,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       if (action === 'gen') {
         await interaction.deferUpdate();
         const { pngBuffer } = await generateSessionResult(session, 'png');
+        setRenderCache(session, pngBuffer);
         const teamA = getClub(session.teamACode);
         const teamB = getClub(session.teamBCode);
         const fileName = `mural-${slugifyTeam(teamA.shortName)}-${slugifyTeam(teamB.shortName)}.png`;
@@ -475,7 +573,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
           return;
         }
 
-        const { pngBuffer } = await generateSessionResult(session, 'png');
+        const cachedPng = getCachedRender(session);
+        const pngBuffer = cachedPng || (await generateSessionResult(session, 'png')).pngBuffer;
         const teamA = getClub(session.teamACode);
         const teamB = getClub(session.teamBCode);
         const fileName = `mural-${slugifyTeam(teamA.shortName)}-${slugifyTeam(teamB.shortName)}.png`;
@@ -486,6 +585,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
           flags: MessageFlags.IsComponentsV2,
         });
 
+        clearRenderCache(session.id);
         sessions.delete(session.id);
         saveSessions();
         await interaction.editReply({
@@ -529,6 +629,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       session.season = interaction.fields.getTextInputValue('season').trim() || DEFAULT_SEASON;
       session.matchweek = interaction.fields.getTextInputValue('matchweek').trim() || DEFAULT_MATCHWEEK;
       session.step = 3;
+      clearRenderCache(session.id);
       saveSessions();
 
       if (interaction.isFromMessage()) {
@@ -599,6 +700,8 @@ server.listen(PORT, '0.0.0.0', () => {
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
+    flushSessionsSync();
+    clearRenderCache();
     server.close();
     client.destroy();
     process.exit(0);

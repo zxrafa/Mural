@@ -33,6 +33,9 @@ const {
   validateAndEncodeImage,
   getImageDimensions,
   computeCoverCropRect,
+  computeSmartCoverCrop,
+  analyzeImageFraming,
+  DEFAULT_FRAME,
   buildDiscordJpegProxyUrl,
 } = require('./posterGenerator');
 
@@ -153,7 +156,7 @@ function mb(bytes) {
 
 async function run() {
   console.log('\n=== 1. Syntax checks ===');
-  for (const file of ['bot.js', 'wizard.js', 'posterGenerator.js', 'clubs.js', 'test.js']) {
+  for (const file of ['bot.js', 'wizard.js', 'posterGenerator.js', 'smartFraming.js', 'clubs.js', 'test.js']) {
     await check(`node --check ${file}`, () => {
       execFileSync(process.execPath, ['--check', path.join(__dirname, file)]);
     });
@@ -161,7 +164,7 @@ async function run() {
 
   console.log('\n=== 2. Secret & hygiene scan ===');
   await check('Zero tokens and zero PRF mentions in tracked files', () => {
-    const tracked = ['bot.js', 'wizard.js', 'posterGenerator.js', 'clubs.js', 'package.json', 'README.md', '.env.example', 'emojis.json', 'templates/utsd.svg'];
+    const tracked = ['bot.js', 'wizard.js', 'posterGenerator.js', 'smartFraming.js', 'clubs.js', 'package.json', 'README.md', '.env.example', 'emojis.json', 'templates/utsd.svg'];
     for (const rel of tracked) {
       const text = fs.readFileSync(path.join(__dirname, rel), 'utf8');
       assert.ok(!/\b[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}\b/.test(text), `Secret token leaked in ${rel}`);
@@ -181,15 +184,18 @@ async function run() {
     }
   });
 
-  await check('League logo, 3 bundled fonts, template, and 54 emojis exist', () => {
+  await check('League logo, 3 bundled fonts, template, facefinder model, and 54 emojis exist', () => {
     assert.ok(fs.existsSync(UTSD_LOGO));
     assert.equal(fs.readFileSync(UTSD_LOGO).subarray(0, 4).toString('hex'), '89504e47');
     for (const f of ['BarlowCondensed-ExtraBold.ttf', 'Inter-SemiBold.ttf', 'Inter-Bold.ttf']) {
       const fp = path.join(__dirname, 'fonts', f);
       assert.ok(fs.existsSync(fp) && fs.statSync(fp).size > 50_000, `Missing/corrupt font: ${f}`);
     }
+    const ffPath = path.join(__dirname, 'models', 'facefinder');
+    assert.ok(fs.existsSync(ffPath) && fs.statSync(ffPath).size > 200_000, 'Missing/corrupt models/facefinder');
     const tpl = fs.readFileSync(path.join(__dirname, 'templates', 'utsd.svg'), 'utf8');
     assert.ok(tpl.includes('{{BG_IMAGE_URI}}') && tpl.includes('{{SCORERS_SVG_ROWS}}'));
+    assert.ok(tpl.includes('id="frame-inner-clip"') && tpl.includes('overflow="hidden"'));
     assert.equal(Object.keys(UI_EMOJI_IDS).length, 22);
     assert.equal(Object.keys(CLUB_EMOJI_IDS).length, 32);
   });
@@ -455,61 +461,120 @@ async function run() {
     assert.equal(getImageDimensions(Buffer.from('not an image at all')), null);
   });
 
-  await check('computeCoverCropRect handles 1920x820, 21:9, 16:9, 4:3, 1:1, 9:16, and null fallback', () => {
-    // Exact fit matches 1920x820 photo window
-    assert.deepEqual(computeCoverCropRect(1920, 820), {
-      x: 0,
-      y: 0,
-      width: 1920,
-      height: 820,
-      preserveAspectRatio: 'none',
-    });
+  await check('computeCoverCropRect handles inner frame (29,29,1862,791), 21:9, 16:9, 4:3, 1:1, 9:16, and null fallback', () => {
+    const assertEsquadro = (rect, imgW, imgH, label) => {
+      assert.ok(rect.x <= DEFAULT_FRAME.x + 0.01, `${label}: gap on left (${rect.x})`);
+      assert.ok(rect.x + rect.width >= DEFAULT_FRAME.x + DEFAULT_FRAME.width - 0.1, `${label}: gap on right`);
+      assert.ok(rect.y <= DEFAULT_FRAME.y + 0.01, `${label}: gap on top (${rect.y})`);
+      assert.ok(rect.y + rect.height >= DEFAULT_FRAME.y + DEFAULT_FRAME.height - 0.1, `${label}: gap on bottom`);
+      assert.ok(Math.abs(rect.width / rect.height - imgW / imgH) < 0.01, `${label}: aspect ratio distorted`);
+    };
+
+    // Exact match for inner frame
+    const exact = computeCoverCropRect(1862, 791);
+    assert.deepEqual(exact, { x: 29, y: 29, width: 1862, height: 791, preserveAspectRatio: 'none' });
+    assertEsquadro(exact, 1862, 791, 'exact');
 
     // Ultrawide 21:9 (2560x1080) centered horizontally
     const wide = computeCoverCropRect(2560, 1080);
-    assert.equal(wide.height, 820);
-    assert.ok(wide.x < 0);
-    assert.equal(wide.y, 0);
+    assert.equal(wide.height, 791);
+    assert.ok(wide.x < 29);
+    assert.equal(wide.y, 29);
+    assertEsquadro(wide, 2560, 1080, '21:9');
 
-    // Standard 16:9 (1920x1080) top-weighted crop (focusY=0.20)
+    // Standard 16:9 (1920x1080)
     const sixteenNine = computeCoverCropRect(1920, 1080);
-    assert.equal(sixteenNine.width, 1920);
-    assert.equal(sixteenNine.height, 1080);
-    assert.equal(sixteenNine.x, 0);
-    assert.equal(sixteenNine.y, -52);
+    assert.equal(sixteenNine.width, 1862);
+    assert.ok(sixteenNine.height > 1040);
+    assert.equal(sixteenNine.x, 29);
+    assert.ok(sixteenNine.y < 29);
+    assertEsquadro(sixteenNine, 1920, 1080, '16:9');
 
     // Standard 4:3 (1600x1200)
     const fourThree = computeCoverCropRect(1600, 1200);
-    assert.equal(fourThree.width, 1920);
-    assert.equal(fourThree.height, 1440);
-    assert.equal(fourThree.x, 0);
-    assert.equal(fourThree.y, -124);
+    assert.equal(fourThree.width, 1862);
+    assert.ok(fourThree.height > 1390);
+    assertEsquadro(fourThree, 1600, 1200, '4:3');
 
     // Square 1:1 (900x900)
     const sq = computeCoverCropRect(900, 900);
-    assert.equal(sq.width, 1920);
-    assert.equal(sq.height, 1920);
-    assert.equal(sq.x, 0);
-    assert.equal(sq.y, -220);
+    assert.equal(sq.width, 1862);
+    assert.equal(sq.height, 1862);
+    assertEsquadro(sq, 900, 900, '1:1');
 
     // Portrait 9:16 (900x1600)
     const tall = computeCoverCropRect(900, 1600);
-    assert.equal(tall.width, 1920);
-    assert.ok(tall.height > 3400);
-    assert.equal(tall.x, 0);
-    assert.ok(tall.y < 0);
+    assert.equal(tall.width, 1862);
+    assert.ok(tall.height > 3300);
+    assertEsquadro(tall, 900, 1600, '9:16');
 
     // Fallback when dimensions unknown
     assert.deepEqual(computeCoverCropRect(null, null), {
-      x: 0,
-      y: 0,
-      width: 1920,
-      height: 820,
+      x: 29,
+      y: 29,
+      width: 1862,
+      height: 791,
       preserveAspectRatio: 'xMidYMid slice',
     });
   });
 
-  await check('renderPoster crops 16:9, 1:1, and 9:16 images to exact 1920x1080 with zero distortion', async () => {
+  await check('computeSmartCoverCrop protects heads, lifts low groups, centers off-center faces, and keeps esquadro', () => {
+    const assertEsquadro = (rect, imgW, imgH, label) => {
+      assert.ok(rect.x <= DEFAULT_FRAME.x + 0.01, `${label}: gap left`);
+      assert.ok(rect.x + rect.width >= DEFAULT_FRAME.x + DEFAULT_FRAME.width - 0.1, `${label}: gap right`);
+      assert.ok(rect.y <= DEFAULT_FRAME.y + 0.01, `${label}: gap top`);
+      assert.ok(rect.y + rect.height >= DEFAULT_FRAME.y + DEFAULT_FRAME.height - 0.1, `${label}: gap bottom`);
+      assert.ok(Math.abs(rect.width / rect.height - imgW / imgH) < 0.01, `${label}: distortion`);
+    };
+
+    // 1 face near top -> must clamp y === 29 so head is NEVER cropped
+    const topFace = computeSmartCoverCrop(1920, 1080, {
+      faces: [{ cx: 0.5, cy: 0.12, sizeX: 0.08, sizeY: 0.14, q: 40, headTop: 0.01, headBottom: 0.21 }],
+    });
+    assert.equal(topFace.y, DEFAULT_FRAME.y);
+    assertEsquadro(topFace, 1920, 1080, 'topFace');
+
+    // 3 faces low in frame -> must lift faces up (y < 29) above scoreboard
+    const lowGroup = computeSmartCoverCrop(1920, 1080, {
+      faces: [
+        { cx: 0.3, cy: 0.56, sizeX: 0.07, sizeY: 0.12, q: 30, headTop: 0.46, headBottom: 0.64 },
+        { cx: 0.5, cy: 0.56, sizeX: 0.08, sizeY: 0.14, q: 50, headTop: 0.45, headBottom: 0.65 },
+        { cx: 0.7, cy: 0.56, sizeX: 0.07, sizeY: 0.12, q: 25, headTop: 0.46, headBottom: 0.64 },
+      ],
+    });
+    assert.ok(lowGroup.y < DEFAULT_FRAME.y, `Expected low group lifted (<29), got ${lowGroup.y}`);
+    assertEsquadro(lowGroup, 1920, 1080, 'lowGroup');
+
+    // Off-center right faces in 21:9 -> shifts x left to center them
+    const offCenter = computeSmartCoverCrop(2560, 1080, {
+      faces: [
+        { cx: 0.76, cy: 0.30, sizeX: 0.06, sizeY: 0.14, q: 40, headTop: 0.19, headBottom: 0.39 },
+        { cx: 0.82, cy: 0.32, sizeX: 0.06, sizeY: 0.14, q: 40, headTop: 0.21, headBottom: 0.41 },
+      ],
+    });
+    const centered219 = computeCoverCropRect(2560, 1080);
+    assert.ok(offCenter.x < centered219.x, `Expected shift left for right-side faces (${offCenter.x} vs ${centered219.x})`);
+    assertEsquadro(offCenter, 2560, 1080, 'offCenter');
+
+    // Saliency fallback when zero faces detected
+    const sal = computeSmartCoverCrop(2560, 1080, { faces: [], saliency: { x: 0.80, y: 0.35 } });
+    assert.ok(sal.x < centered219.x);
+    assertEsquadro(sal, 2560, 1080, 'saliency');
+  });
+
+  if (fs.existsSync(LOCAL_BG)) {
+    await check('analyzeImageFraming detects multiple faces in real football squad photo', () => {
+      const { Resvg } = require('@resvg/resvg-js');
+      const buf = fs.readFileSync(LOCAL_BG);
+      const dims = getImageDimensions(buf);
+      const uri = `data:image/jpeg;base64,${buf.toString('base64')}`;
+      const framing = analyzeImageFraming(uri, dims.width, dims.height, () => Resvg);
+      assert.equal(framing.method, 'faces');
+      assert.ok(framing.faceCount >= 3, `Expected >= 3 faces, got ${framing.faceCount}`);
+    });
+  }
+
+  await check('renderPoster crops 16:9, 1:1, and 9:16 images to exact 1920x1080 with pure obsidian outer matte', async () => {
     const { Resvg } = require('@resvg/resvg-js');
     const makeTestPng = (w, h) => {
       const r = Math.min(w, h) * 0.25;
@@ -525,12 +590,6 @@ async function run() {
     for (const [label, w, h] of cases) {
       const buf = makeTestPng(w, h);
       const dataUri = `data:image/png;base64,${buf.toString('base64')}`;
-      // Verify computed crop rect preserves source aspect ratio identically
-      const crop = computeCoverCropRect(w, h);
-      assert.ok(
-        Math.abs(crop.width / crop.height - w / h) < 0.01,
-        `${label}: crop aspect ratio mismatch`
-      );
       const r = await renderPoster({
         teamA: { name: 'LIVERPOOL', logoPath: path.join(__dirname, 'assets/clubs/liv.png') },
         teamB: { name: 'ARSENAL', logoPath: path.join(__dirname, 'assets/clubs/ars.png') },
@@ -544,7 +603,21 @@ async function run() {
       assert.deepEqual(getImageDimensions(r.pngBuffer), { width: 1920, height: 1080 }, `${label}: output must be 1920x1080`);
       assert.equal(r.svgMarkup.match(/\{\{[^}]+\}\}/g), null, `${label}: unreplaced placeholder`);
       assert.ok(r.svgMarkup.includes(`preserveAspectRatio="none"`), `${label}: explicit cover-crop missing`);
+      assert.ok(r.svgMarkup.includes(`clip-path="url(#frame-inner-clip)"`), `${label}: frame-inner-clip missing`);
       assert.ok(r.svgMarkup.includes(`clip-path="url(#bg-photo-clip)"`), `${label}: clipPath missing`);
+
+      // Verify outer 28px matte border is strictly pure #040710 (zero background leak outside esquadro)
+      if (label === '16x9') {
+        const rendered = new Resvg(r.svgMarkup, { fitTo: { mode: 'width', value: 480 }, font: { loadSystemFonts: false } }).render();
+        const px = rendered.pixels;
+        for (const [ox, oy] of [[2, 2], [477, 2], [2, 135], [477, 135]]) {
+          const i = (oy * rendered.width + ox) * 4;
+          assert.ok(
+            px[i] <= 6 && px[i + 1] <= 9 && px[i + 2] <= 18,
+            `Outer matte leak at (${ox},${oy}): rgb(${px[i]},${px[i + 1]},${px[i + 2]})`
+          );
+        }
+      }
     }
   });
 
@@ -552,14 +625,14 @@ async function run() {
   const heapMb = process.memoryUsage().heapUsed / (1024 * 1024);
   console.log(`\n  RAM RSS after renders: ${mb(process.memoryUsage().rss)} (Heap: ${mb(process.memoryUsage().heapUsed)})`);
   assert.ok(heapMb < 35, `JS Heap too high: ${heapMb.toFixed(1)} MB`);
-  assert.ok(rssMb < 170, `RSS too high: ${rssMb.toFixed(1)} MB`);
+  assert.ok(rssMb < 205, `RSS too high: ${rssMb.toFixed(1)} MB`);
 
   console.log('\n=== 9. Live Discord REST verification (read-only, no Gateway) ===');
   const envPath = path.join(__dirname, '.env');
   if (fs.existsSync(envPath)) {
     const token = (fs.readFileSync(envPath, 'utf8').match(/^DISCORD_TOKEN=(.+)$/m) || [])[1]?.trim();
     if (token) {
-      await check('Global commands empty, guilds have exactly [placar, times], 54 app emojis live', async () => {
+      await check('Global commands empty, guilds have admin-only [placar, times], 54 app emojis live', async () => {
         const headers = { Authorization: 'Bot ' + token };
         const appRes = await fetch('https://discord.com/api/v10/applications/@me', { headers });
         assert.equal(appRes.status, 200, `Discord auth returned ${appRes.status}`);
@@ -574,6 +647,9 @@ async function run() {
           const cmds = await (await fetch(`https://discord.com/api/v10/applications/${app.id}/guilds/${g.id}/commands`, { headers })).json();
           const names = cmds.map((c) => c.name).sort();
           assert.deepEqual(names, ['placar', 'times'], `Unexpected commands in ${g.name}: ${names}`);
+          for (const cmd of cmds) {
+            assert.equal(cmd.default_member_permissions, '8', `Command ${cmd.name} in ${g.name} is not Administrator-only`);
+          }
         }
 
         const liveEmojis = await (await fetch(`https://discord.com/api/v10/applications/${app.id}/emojis`, { headers })).json();

@@ -1,7 +1,7 @@
 {
   "name": "mural-bot",
   "version": "2.0.0",
-  "description": "Low-RAM Discord bot (Mural) with Components V2 wizard for UTSD 1600x1200 Full Time posters",
+  "description": "Low-RAM Discord bot (Mural) with Components V2 wizard for UTSD 1920x1080 Full Time posters",
   "main": "bot.js",
   "type": "commonjs",
   "engines": {
@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node --optimize-for-size --max-old-space-size=96 --expose-gc bot.js",
     "start:ultra": "node --optimize-for-size --max-old-space-size=64 --expose-gc bot.js",
-    "check": "node --check bot.js && node --check wizard.js && node --check posterGenerator.js && node --check clubs.js && node --check test.js",
+    "check": "node --check bot.js && node --check wizard.js && node --check posterGenerator.js && node --check smartFraming.js && node --check clubs.js && node --check test.js",
     "test": "node --optimize-for-size --max-old-space-size=64 --expose-gc test.js"
   },
   "dependencies": {

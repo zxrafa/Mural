@@ -2,6 +2,11 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const {
+  DEFAULT_FRAME,
+  analyzeImageFraming,
+  computeSmartCoverCrop,
+} = require('./smartFraming');
 
 // Lazy-loaded native Resvg binding so idle bot startup uses minimal RAM.
 let ResvgClass = null;
@@ -52,10 +57,12 @@ const UTSD_CONFIG = Object.freeze({
   minuteBaseWidth: 38,
 });
 
-// Visible editorial photo window (bottom-scrim is 100% opaque at y=788.4).
-const BG_FRAME_W = 1920;
-const BG_FRAME_H = 820;
-const BG_FOCUS_Y = 0.20;
+// Inner editorial photo frame strictly inside #inner-frame (bottom-scrim is 100% opaque at y=788.4).
+const BG_FRAME_X = DEFAULT_FRAME.x;
+const BG_FRAME_Y = DEFAULT_FRAME.y;
+const BG_FRAME_W = DEFAULT_FRAME.width;
+const BG_FRAME_H = DEFAULT_FRAME.height;
+const BG_FOCUS_Y = DEFAULT_FRAME.defaultFocusY;
 
 // Strict single-concurrency render queue prevents parallel native Resvg spikes (OOM protection).
 let renderChain = Promise.resolve();
@@ -258,36 +265,24 @@ function getImageDimensions(buf) {
 
 /**
  * Computes exact undistorted cover-crop geometry for an image inside targetW x targetH,
- * biased slightly toward the top (focusY = 0.22) so faces/heads stay clear of the lower scoreboard.
+ * biased slightly toward the top (focusY = 0.20) so faces/heads stay clear of the lower scoreboard.
  */
 function computeCoverCropRect(
   imgW,
   imgH,
   targetW = BG_FRAME_W,
   targetH = BG_FRAME_H,
-  focusY = BG_FOCUS_Y
+  focusY = BG_FOCUS_Y,
+  offsetX = BG_FRAME_X,
+  offsetY = BG_FRAME_Y
 ) {
-  if (!imgW || !imgH || imgW <= 0 || imgH <= 0) {
-    return {
-      x: 0,
-      y: 0,
-      width: targetW,
-      height: targetH,
-      preserveAspectRatio: 'xMidYMid slice',
-    };
-  }
-  const scale = Math.max(targetW / imgW, targetH / imgH);
-  const drawW = imgW * scale;
-  const drawH = imgH * scale;
-  const x = (targetW - drawW) / 2;
-  const y = -(drawH - targetH) * focusY;
-  return {
-    x: Number(x.toFixed(2)),
-    y: Number(y.toFixed(2)),
-    width: Number(drawW.toFixed(2)),
-    height: Number(drawH.toFixed(2)),
-    preserveAspectRatio: 'none',
-  };
+  return computeSmartCoverCrop(imgW, imgH, null, {
+    x: offsetX,
+    y: offsetY,
+    width: targetW,
+    height: targetH,
+    defaultFocusY: focusY,
+  });
 }
 
 function loadLocalImagePayload(filePath) {
@@ -576,7 +571,15 @@ async function buildFullTimeSvg(options) {
 
   // Fetch/read sequentially to avoid holding multiple large buffers simultaneously.
   let bgPayload = await fetchImagePayload(bgImageUrl);
-  const bgCrop = computeCoverCropRect(bgPayload.width, bgPayload.height);
+  let framing = null;
+  if (bgPayload.width && bgPayload.height && options.smartCrop !== false) {
+    try {
+      framing = analyzeImageFraming(bgPayload.dataUri, bgPayload.width, bgPayload.height, getResvg);
+    } catch {
+      framing = null;
+    }
+  }
+  const bgCrop = computeSmartCoverCrop(bgPayload.width, bgPayload.height, framing, DEFAULT_FRAME);
   let teamALogoUri = await fetchImageAsDataUri(teamA.logoPath);
   let teamBLogoUri = await fetchImageAsDataUri(teamB.logoPath);
   let leagueLogoUri = await fetchImageAsDataUri(leagueLogoPath);
@@ -626,9 +629,10 @@ async function buildFullTimeSvg(options) {
   teamBLogoUri = null;
   leagueLogoUri = null;
 
-  for (const [token, value] of Object.entries(replacements)) {
-    svg = svg.replaceAll(token, () => value);
-  }
+  // Single-pass token replacement avoids allocating ~15 redundant multi-MB SVG string copies.
+  svg = svg.replace(/\{\{[A-Z0-9_]+\}\}/g, (token) =>
+    Object.prototype.hasOwnProperty.call(replacements, token) ? replacements[token] : token
+  );
 
   return svg;
 }
@@ -693,6 +697,9 @@ module.exports = {
   validateAndEncodeImage,
   getImageDimensions,
   computeCoverCropRect,
+  computeSmartCoverCrop,
+  analyzeImageFraming,
+  DEFAULT_FRAME,
   buildDiscordJpegProxyUrl,
   escapeXml,
   formatMinute,
